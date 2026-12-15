@@ -41,7 +41,7 @@ async function send(kind, value) {
 
 function render(event) {
   const item = document.createElement('article');
-  item.textContent = event.sender === localSeat ? 'You � ' : 'Friend � ';
+  item.textContent = event.sender === localSeat ? 'You \u00b7 ' : 'Friend \u00b7 ';
   if (event.kind === 'text') item.append(event.value);
   if (event.kind === 'track') item.append('Shared a Spotify track');
   if (event.kind === 'voice' || event.kind === 'gif') {
@@ -103,7 +103,7 @@ function enter(credentials, seat) {
 get('create').onclick = action(async () => enter(await api('', 'POST'), 0));
 get('join').onsubmit = action(async () => enter(await api('/' + get('code').value.trim() + '/join', 'POST'), 1));
 get('invite').onclick = action(async () => {
-  if (!navigator.clipboard) throw new Error('Open "Show invite code" to copy it manually.');
+  if (!navigator.clipboard) throw new Error('Open \u201cShow invite code\u201d to copy it manually.');
   const link = new URL(location.origin);
   link.hash = session.code;
   await navigator.clipboard.writeText(link.href);
