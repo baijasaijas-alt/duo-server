@@ -14,6 +14,24 @@
 <form id="join"><label for="code">Invite code</label><div class="row"><input id="code" required pattern="[A-Za-z0-9_-]{32}" autocomplete="off"><button>Join</button></div></form>
 </section>
 <section id="room" hidden><h2>Bestie chat</h2>
+<section id="live" aria-labelledby="live-title">
+<h2 id="live-title">Hang out live</h2>
+<div class="row">
+<button id="voice-call" type="button" disabled>☎ Voice call</button>
+<button id="video-call" type="button" disabled>▣ Video call</button>
+<button id="screen-call" type="button" disabled>↗ Request screen</button>
+</div>
+<p id="live-status" role="status">Invite your friend to get started.</p>
+<div class="row">
+<button id="live-accept" type="button" hidden>Accept</button>
+<button id="live-stop" type="button" hidden>Stop</button>
+</div>
+<div id="live-stage" hidden>
+<video id="live-remote" autoplay playsinline></video>
+<video id="live-local" autoplay playsinline muted></video>
+<span id="live-pointer" aria-hidden="true" hidden></span>
+</div>
+</section>
 <div class="row"><button id="invite">Copy invite</button><button id="notify">Enable alerts</button><button id="leave">Unpair</button></div>
 <details><summary>Show invite code</summary><code id="invite-code"></code></details>
 <div id="messages" role="log" aria-label="Messages"></div>
@@ -37,5 +55,6 @@
 <p id="error" role="alert"></p>
 </main></body>
 </html>
+
 
 
