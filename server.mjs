@@ -1,0 +1,116 @@
+import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+
+const db = new DatabaseSync(process.env.DUO_DB || 'duo.sqlite');
+db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS rooms (code TEXT PRIMARY KEY, updated INTEGER NOT NULL, state TEXT NOT NULL)');
+const loadRoom = db.prepare('SELECT state FROM rooms WHERE code = ?');
+const saveRoom = db.prepare('INSERT INTO rooms (code, updated, state) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET updated = excluded.updated, state = excluded.state');
+const countRooms = db.prepare('SELECT count(*) AS count FROM rooms');
+const removeExpired = db.prepare('DELETE FROM rooms WHERE updated < ?');
+const historyWindow = 30 * 24 * 3600000;
+const limit = 3 * 1024 * 1024;
+const token = () => randomBytes(24).toString('base64url');
+
+function getRoom(code) {
+  const row = loadRoom.get(code);
+  return row && JSON.parse(row.state);
+}
+
+function save(code, room) {
+  saveRoom.run(code, Date.now(), JSON.stringify(room));
+}
+
+function reply(res, status, body) {
+  res.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new Error('Upload is too large');
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks));
+}
+
+function add(room, event) {
+  room.events.push({...event, id: ++room.seq});
+  room.bytes += event.value.length;
+  while (room.events.length > 150 || room.bytes > 12 * 1024 * 1024) {
+    room.bytes -= room.events.shift().value.length;
+  }
+}
+
+const assets = {
+  '/': ['index.html', 'text/html'],
+  '/app.js': ['app.js', 'text/javascript'],
+  '/style.css': ['style.css', 'text/css']
+};
+
+createServer(async (req, res) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; media-src blob:; frame-ancestors 'none'; base-uri 'none'");
+  const url = new URL(req.url, 'http://localhost');
+  try {
+    if (req.method === 'GET' && url.pathname === '/healthz') {
+      return reply(res, 200, {ok:true});
+    }
+    if (req.method === 'GET' && Object.hasOwn(assets, url.pathname)) {
+      const [file, type] = assets[url.pathname];
+      res.setHeader('Content-Type', type + '; charset=utf-8');
+      return res.end(await readFile(new URL(file, import.meta.url)));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/rooms') {
+      removeExpired.run(Date.now() - historyWindow);
+      if (countRooms.get().count >= 64) return reply(res, 503, {error:'Room limit reached'});
+      const code = token();
+      const member = token();
+      save(code, {members:[member], events:[], seq:0, bytes:0, track:null});
+      return reply(res, 201, {code, member});
+    }
+    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events)$/.exec(url.pathname);
+    const room = match && getRoom(match[1]);
+    if (!room) return reply(res, 404, {error:'Room unavailable or expired'});
+    if (match[2] === 'join' && req.method === 'POST') {
+      if (room.members.length === 2) return reply(res, 409, {error:'Both seats are already taken'});
+      const member = token();
+      room.members.push(member);
+      save(match[1], room);
+      return reply(res, 201, {code:match[1], member});
+    }
+    if (match[2] !== 'events') return reply(res, 405, {error:'Method unavailable'});
+    const sender = room.members.indexOf(req.headers.authorization?.slice(7));
+    if (sender < 0) return reply(res, 401, {error:'Room membership required'});
+    if (req.method === 'GET') {
+      const after = Number(url.searchParams.get('after')) || 0;
+      return reply(res, 200, {paired:room.members.length === 2, track:room.track, events:room.events.filter(event => event.id > after)});
+    }
+    if (req.method !== 'POST') return reply(res, 405, {error:'Method unavailable'});
+    const {kind, value} = await readBody(req);
+    const valid = typeof value === 'string' && (
+      (kind === 'text' && value.trim() && value.length <= 4000) ||
+      (kind === 'track' && /^https:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]{22}$/.test(value)) ||
+      (kind === 'gif' && /^data:image\/gif;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
+      (kind === 'voice' && /^data:audio\/(webm|ogg|mp4);base64,[A-Za-z0-9+/]+={0,2}$/.test(value))
+    );
+    if (!valid) return reply(res, 400, {error:'Unsupported message'});
+    const current = getRoom(match[1]);
+    if (!current) return reply(res, 404, {error:'Room unavailable or expired'});
+    if (kind === 'track') current.track = value;
+    add(current, {kind, value, sender});
+    save(match[1], current);
+    return reply(res, 201, {});
+  } catch (error) {
+    if (!res.headersSent) reply(res, 400, {error:'Request could not be read'});
+  }
+}).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
+
+setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
+
