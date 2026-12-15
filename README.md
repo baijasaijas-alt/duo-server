@@ -33,4 +33,6 @@ In Duo, connect to `http://localhost:4173`. When using two attached devices, pas
 
 Rebuild from PowerShell with `./android/build.ps1`. It uses Android Studio's Java runtime and the SDK tools directly. The script creates a local debug signing key under `android/build`.
 
+## Browser update
 
+Duo remembers the pairing on the same browser until site data is cleared or either person unpairs. Unpair removes the room and its server-side contents for both people. Use **Send file** to send any file up to 2 MiB. Received files download with their original name. Use **Spotify Jam invite** with a link copied from Spotify; playback is controlled in Spotify. Remote Jam participation requires Spotify Premium. The existing room history limits and storage requirements still apply.
