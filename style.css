@@ -33,3 +33,11 @@ a{color:#683398}
 @keyframes sway{50%{transform:rotate(10deg) translateY(-4px)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 .listen{margin-top:1rem;background:linear-gradient(130deg,#f4e2ff,#ffe6df);box-shadow:none;border-color:#f0d6fa}.listen p{overflow-wrap:anywhere}
+#live{background:linear-gradient(135deg,#ede1ff,#ffe8ee);border-color:#f2dfff;box-shadow:none}
+#live h2{font-size:1.2rem}
+#live p{margin:.55rem 0}
+#live button:disabled{opacity:.5;cursor:default;transform:none}
+#live-stage{position:relative;margin-top:.7rem;display:grid;gap:.6rem}
+#live-stage video{width:100%;background:#22192b;border-radius:14px;max-height:60vh;object-fit:fill}
+#live-local{max-width:12rem}
+#live-pointer{position:absolute;width:22px;height:22px;background:#e24597;border:3px solid white;border-radius:100%;box-shadow:0 0 0 2px #a23175;pointer-events:none;transform:translate(-50%,-50%)}
