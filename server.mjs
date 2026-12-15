@@ -170,6 +170,11 @@ createServer(async (req, res) => {
       (kind === 'song' && typeof name === 'string' && name.length > 0 && name.length <= 180 && audioPattern.test(value)) ||
       (kind === 'playback' && /^(play|pause):\d+(?:\.\d{1,3})?$/.test(value) && Number(value.split(':')[1]) <= 86400) ||
       (kind === 'sticker' && ['💜', '😂', '✨', '🫶', '🥹', '🎉'].includes(value)) ||
+      (kind === 'nudge' && value.trim() && value.length <= 120) ||
+      (kind === 'checkin' && value === 'today') ||
+      (kind === 'pin' && /^\d{1,12}$/.test(value)) ||
+      (kind === 'plan' && typeof name === 'string' && name.trim() && name.length <= 120 &&
+        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value))) ||
       (kind === 'text' && value.trim() && value.length <= 4000) ||
       (kind === 'track' && /^https:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]{22}$/.test(value)) ||
       (kind === 'gif' && /^data:image\/gif;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
@@ -185,6 +190,14 @@ createServer(async (req, res) => {
     if (kind === 'playback' && !current.events.some(event => event.kind === 'song')) {
       return reply(res, 409, {error:'Choose a song first'});
     }
+    if (kind === 'pin' && !current.events.some(event => event.id === Number(value) &&
+        ['text','visual','voice','gif','file','sticker'].includes(event.kind))) {
+      return reply(res, 404, {error:'That message is no longer available'});
+    }
+    if (kind === 'checkin' && current.events.some(event => event.kind === 'checkin' &&
+        event.sender === sender && Math.floor(event.at / 86400000) === Math.floor(Date.now() / 86400000))) {
+      return reply(res, 200, {});
+    }
     if (kind === 'track') current.track = value;
     add(current, {kind, value, sender, name, at:Date.now()});
     save(match[1], current);
@@ -195,6 +208,7 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
 
 
 
