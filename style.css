@@ -22,4 +22,18 @@ article img, article audio { display: block; max-width: 100%; margin-top: 5px; }
 #error { color: #ffc0c0; }
 code { overflow-wrap: anywhere; }
 
-
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #111019; color: #f4efff; }
+body { margin: 0; background: radial-gradient(ellipse at top, #30204f, #111019 68%); min-height: 100vh; }
+main { width: min(100% - 2rem, 42rem); margin: 0 auto; padding: 1.5rem 0; }
+header { padding: 1rem .25rem; }
+header h1 { font-size: clamp(3rem, 10vw, 5rem); letter-spacing: -.09em; line-height: 1; margin: 0; }
+header h1 span { color: #c8aaff; }
+#status { color: #d8c4f6; margin: .7rem 0 0; }
+#lobby, #room { border: 1px solid #504665; border-radius: 1.5rem; padding: 1rem; background: #1d192a; color: #f4efff; }
+#messages { background: #15121e; border: 1px solid #413750; border-radius: 1rem; padding: .7rem; margin: .8rem 0; min-height: 12rem; }
+#messages article { background: #33254d; color: #f4efff; padding: .7rem .9rem; margin: .45rem 0; border-radius: .9rem; overflow-wrap: anywhere; }
+button, .button { background: #c8aaff; color: #211333; border: 0; border-radius: .8rem; padding: .7rem .85rem; font-weight: 650; }
+input:not([type=file]) { color: #f4efff; background: #15121e; border: 1px solid #625575; border-radius: .8rem; }
+.row { flex-wrap: wrap; }
+a { color: #d6bbff; }
+:focus-visible { outline: 2px solid #f3ddff; outline-offset: 3px; }
