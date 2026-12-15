@@ -21,7 +21,7 @@ async function api(path, method = 'GET', data) {
     throw new Error('The Duo server is currently unavailable.');
   }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error);
+  if (!response.ok) throw Object.assign(new Error(result.error), {status: response.status});
   return result;
 }
 
@@ -35,8 +35,8 @@ function action(handler) {
 }
 
 const eventPath = () => '/' + session.code + '/events';
-async function send(kind, value) {
-  await api(eventPath(), 'POST', {kind, value});
+async function send(kind, value, name) {
+  await api(eventPath(), 'POST', {kind, value, name});
 }
 
 function render(event) {
@@ -44,6 +44,23 @@ function render(event) {
   item.textContent = event.sender === localSeat ? 'You \u00b7 ' : 'Friend \u00b7 ';
   if (event.kind === 'text') item.append(event.value);
   if (event.kind === 'track') item.append('Shared a Spotify track');
+  if (event.kind === 'jam') {
+    const link = document.createElement('a');
+    link.href = event.value;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = 'Join Jam in Spotify';
+    item.append(link, ' · Playback is controlled in Spotify.');
+  }
+  if (event.kind === 'file') {
+    const bytes = Uint8Array.from(atob(event.value), char => char.charCodeAt(0));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([bytes], {type:'application/octet-stream'}));
+    link.download = event.name;
+    link.textContent = 'Download ' + event.name;
+    mediaUrls.add(link.href);
+    item.append(link);
+  }
   if (event.kind === 'voice' || event.kind === 'gif') {
     const [header, data] = event.value.split(',');
     const mimeType = header.slice(5).split(';')[0];
@@ -59,10 +76,11 @@ function render(event) {
   messages.append(item);
   while (messages.children.length > 150) {
     const oldest = messages.firstElementChild;
-    const media = oldest.querySelector('img, audio');
+    const media = oldest.querySelector('img, audio, a[download]');
     if (media) {
-      URL.revokeObjectURL(media.src);
-      mediaUrls.delete(media.src);
+      const url = media.src || media.href;
+      URL.revokeObjectURL(url);
+      mediaUrls.delete(url);
     }
     oldest.remove();
   }
@@ -83,7 +101,10 @@ async function poll() {
     track.hidden = !data.track;
     if (data.track) track.href = data.track;
   } catch (error) {
-    if (active === session) get('status').textContent = error.message;
+    if (active === session && [401, 404].includes(error.status)) {
+      leave();
+      get('status').textContent = 'Pair again to start a new chat';
+    } else if (active === session) get('status').textContent = 'Disconnected · ' + error.message;
   } finally {
     if (active === session) polling = setTimeout(poll, 1000);
   }
@@ -93,7 +114,8 @@ function enter(credentials, seat) {
   session = credentials;
   localSeat = seat;
   cursor = 0;
-  sessionStorage.setItem('duo-room', JSON.stringify({credentials, seat}));
+  localStorage.setItem('duo-room', JSON.stringify({credentials, seat}));
+  get('status').textContent = 'Connecting…';
   get('invite-code').textContent = session.code;
   get('room').hidden = false;
   get('lobby').hidden = true;
@@ -109,10 +131,11 @@ get('invite').onclick = action(async () => {
   await navigator.clipboard.writeText(link.href);
   get('invite').textContent = 'Invite copied';
 });
-get('leave').onclick = action(() => {
+function leave() {
   session = undefined;
   clearTimeout(polling);
   if (recorder?.state === 'recording') recorder.stop();
+  localStorage.removeItem('duo-room');
   sessionStorage.removeItem('duo-room');
   messages.replaceChildren();
   for (const url of mediaUrls) URL.revokeObjectURL(url);
@@ -122,6 +145,12 @@ get('leave').onclick = action(() => {
   get('room').hidden = true;
   get('lobby').hidden = false;
   get('status').textContent = 'Pair with a friend';
+}
+
+get('leave').onclick = action(async () => {
+  if (!confirm('Unpair and remove this chat for both phones?')) return;
+  await api('/' + session.code + '/unpair', 'POST');
+  leave();
 });
 
 get('chat').onsubmit = action(async () => {
@@ -141,8 +170,22 @@ async function sendFile(kind, file) {
     reader.onerror = () => reject(new Error('Could not read attachment'));
     reader.readAsDataURL(file);
   });
-  if (active === session) await send(kind, data);
+  if (active !== session) return;
+  if (kind === 'file') await send(kind, data.slice(data.indexOf(',') + 1), file.name.slice(0, 180));
+  else await send(kind, data);
 }
+
+get('attachment').onchange = action(async () => {
+  const file = get('attachment').files[0];
+  get('attachment').value = '';
+  if (file) await sendFile('file', file);
+});
+
+get('jam').onsubmit = action(async () => {
+  const field = get('jam-link');
+  await send('jam', field.value.trim());
+  field.value = '';
+});
 
 get('gif').onchange = action(async () => {
   const file = get('gif').files[0];
@@ -207,10 +250,8 @@ get('spotify').onsubmit = action(async () => {
 });
 
 if (/^#[\w-]{32}$/.test(location.hash)) get('code').value = location.hash.slice(1);
-const saved = sessionStorage.getItem('duo-room');
+const saved = localStorage.getItem('duo-room') || sessionStorage.getItem('duo-room');
 if (saved) {
   const {credentials, seat} = JSON.parse(saved);
   enter(credentials, seat);
 }
-
-
