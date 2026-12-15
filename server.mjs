@@ -169,6 +169,7 @@ createServer(async (req, res) => {
       (kind === 'visual' && /^data:(image\/(jpeg|png|webp)|video\/(mp4|webm));base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
       (kind === 'song' && typeof name === 'string' && name.length > 0 && name.length <= 180 && audioPattern.test(value)) ||
       (kind === 'playback' && /^(play|pause):\d+(?:\.\d{1,3})?$/.test(value) && Number(value.split(':')[1]) <= 86400) ||
+      (kind === 'sticker' && ['💜', '😂', '✨', '🫶', '🥹', '🎉'].includes(value)) ||
       (kind === 'text' && value.trim() && value.length <= 4000) ||
       (kind === 'track' && /^https:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]{22}$/.test(value)) ||
       (kind === 'gif' && /^data:image\/gif;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
@@ -194,6 +195,7 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
 
 
 
