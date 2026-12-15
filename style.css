@@ -57,3 +57,18 @@ a{color:#683398}
 [data-theme=dark] #messages article.mine{background:#503364}
 [data-theme=dark] a,[data-theme=dark] #room-nav button:not([aria-current]){color:#e4baff}
 .sticker{display:block;font-size:2rem;line-height:1.15}#stickers button{background:#edd9ff}#live-stage:fullscreen{background:#16101d;align-content:center;padding:1rem}#live-stage:fullscreen video{max-height:75vh;object-fit:contain}
+#room-nav{grid-template-columns:repeat(5,1fr)}
+#room-nav button{font-size:clamp(.68rem,3vw,.95rem)}
+#room-nav button[aria-current]{color:var(--accent-ink,white)}
+#memories{display:grid;gap:.75rem}
+#memories article{padding:.7rem;border-radius:14px;background:var(--memory-bg,#f2e4fb)}
+#memories img,#memories video,#memories audio{max-width:100%;max-height:180px}
+#nudge-pop{border:0;border-radius:22px;padding:1.5rem;background:var(--memory-bg,#f2e4fb);color:inherit;max-width:min(90vw,30rem);animation:arrive .25s ease-out}
+#nudge-pop::backdrop{background:#160a2aa0}
+#nudge-text{font-size:1.5rem;overflow-wrap:anywhere}
+[data-theme=dark]{--memory-bg:#382647}
+[data-theme=dark] #live,[data-theme=dark] #stickers button{background:#382647;color:#f7eaff}
+[data-theme=dark] #invite,[data-theme=dark] #notify,[data-theme=dark] #leave,[data-theme=dark] .reactions button{background:#503364;color:#fff1ff}
+[data-theme=dark] #error{color:#ffacc8}
+[data-theme=dark] input::placeholder{color:#cdbad8;opacity:1}
+[data-theme=dark] input,[data-theme=dark] select{border-color:#786087}
