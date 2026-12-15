@@ -1,0 +1,216 @@
+const get = id => document.getElementById(id);
+let session;
+let cursor = 0;
+let recorder;
+let polling;
+let localSeat = 0;
+const messages = get('messages');
+const mediaUrls = new Set();
+
+async function api(path, method = 'GET', data) {
+  const headers = {};
+  if (session) headers.Authorization = 'Bearer ' + session.member;
+  if (data) headers['Content-Type'] = 'application/json';
+  let response;
+  try {
+    response = await fetch('/api/rooms' + path, {method, headers, body: JSON.stringify(data), signal: AbortSignal.timeout(10000)});
+  } catch {
+    throw new Error('Duo server is unreachable. Check the server address and your connection.');
+  }
+  if (response.status >= 500 && !response.headers.get('content-type')?.includes('application/json')) {
+    throw new Error('The Duo server is currently unavailable.');
+  }
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error);
+  return result;
+}
+
+function action(handler) {
+  return async event => {
+    event.preventDefault();
+    get('error').textContent = '';
+    try { await handler(); }
+    catch (error) { get('error').textContent = error.message; }
+  };
+}
+
+const eventPath = () => '/' + session.code + '/events';
+async function send(kind, value) {
+  await api(eventPath(), 'POST', {kind, value});
+}
+
+function render(event) {
+  const item = document.createElement('article');
+  item.textContent = event.sender === localSeat ? 'You � ' : 'Friend � ';
+  if (event.kind === 'text') item.append(event.value);
+  if (event.kind === 'track') item.append('Shared a Spotify track');
+  if (event.kind === 'voice' || event.kind === 'gif') {
+    const [header, data] = event.value.split(',');
+    const mimeType = header.slice(5).split(';')[0];
+    const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
+    const url = URL.createObjectURL(new Blob([bytes], {type:mimeType}));
+    mediaUrls.add(url);
+    const media = document.createElement(event.kind === 'gif' ? 'img' : 'audio');
+    media.src = url;
+    if (event.kind === 'gif') media.alt = 'GIF attachment';
+    else media.controls = true;
+    item.append(media);
+  }
+  messages.append(item);
+  while (messages.children.length > 150) {
+    const oldest = messages.firstElementChild;
+    const media = oldest.querySelector('img, audio');
+    if (media) {
+      URL.revokeObjectURL(media.src);
+      mediaUrls.delete(media.src);
+    }
+    oldest.remove();
+  }
+  messages.scrollTop = messages.scrollHeight;
+}
+
+async function poll() {
+  const active = session;
+  try {
+    const data = await api(eventPath() + '?after=' + cursor);
+    if (active !== session) return;
+    get('status').textContent = data.paired ? 'Room paired' : 'Waiting for your friend';
+    for (const event of data.events) {
+      render(event);
+      cursor = event.id;
+    }
+    const track = get('current-track');
+    track.hidden = !data.track;
+    if (data.track) track.href = data.track;
+  } catch (error) {
+    if (active === session) get('status').textContent = error.message;
+  } finally {
+    if (active === session) polling = setTimeout(poll, 1000);
+  }
+}
+
+function enter(credentials, seat) {
+  session = credentials;
+  localSeat = seat;
+  cursor = 0;
+  sessionStorage.setItem('duo-room', JSON.stringify({credentials, seat}));
+  get('invite-code').textContent = session.code;
+  get('room').hidden = false;
+  get('lobby').hidden = true;
+  poll();
+}
+
+get('create').onclick = action(async () => enter(await api('', 'POST'), 0));
+get('join').onsubmit = action(async () => enter(await api('/' + get('code').value.trim() + '/join', 'POST'), 1));
+get('invite').onclick = action(async () => {
+  if (!navigator.clipboard) throw new Error('Open "Show invite code" to copy it manually.');
+  const link = new URL(location.origin);
+  link.hash = session.code;
+  await navigator.clipboard.writeText(link.href);
+  get('invite').textContent = 'Invite copied';
+});
+get('leave').onclick = action(() => {
+  session = undefined;
+  clearTimeout(polling);
+  if (recorder?.state === 'recording') recorder.stop();
+  sessionStorage.removeItem('duo-room');
+  messages.replaceChildren();
+  for (const url of mediaUrls) URL.revokeObjectURL(url);
+  mediaUrls.clear();
+  get('invite').textContent = 'Copy invite';
+  get('current-track').hidden = true;
+  get('room').hidden = true;
+  get('lobby').hidden = false;
+  get('status').textContent = 'Pair with a friend';
+});
+
+get('chat').onsubmit = action(async () => {
+  const field = get('message');
+  const value = field.value.trim();
+  if (!value) return;
+  await send('text', value);
+  if (field.value.trim() === value) field.value = '';
+});
+
+async function sendFile(kind, file) {
+  if (file.size > 2 * 1024 * 1024) throw new Error('Choose a file under 2 MB');
+  const active = session;
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read attachment'));
+    reader.readAsDataURL(file);
+  });
+  if (active === session) await send(kind, data);
+}
+
+get('gif').onchange = action(async () => {
+  const file = get('gif').files[0];
+  get('gif').value = '';
+  if (file) await sendFile('gif', file);
+});
+
+get('voice').onclick = action(async () => {
+  if (recorder?.state === 'recording') {
+    recorder.stop();
+    return;
+  }
+  if (!navigator.mediaDevices || !window.MediaRecorder) throw new Error('Open Duo over HTTPS to record voice notes on your phone.');
+  const active = session;
+  const button = get('voice');
+  const mimeType = ['audio/webm', 'audio/ogg', 'audio/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+  if (!mimeType) throw new Error('This browser cannot record a supported audio format.');
+  button.disabled = true;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    if (active !== session) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    recorder = new MediaRecorder(stream, {mimeType});
+    const recording = recorder;
+    const chunks = [];
+    let timer;
+    recording.ondataavailable = event => chunks.push(event.data);
+    recording.onstop = async () => {
+      clearTimeout(timer);
+      stream.getTracks().forEach(track => track.stop());
+      if (recorder === recording) {
+        recorder = undefined;
+        button.textContent = 'Record voice note';
+      }
+      try {
+        if (session === active) await sendFile('voice', new Blob(chunks, {type:mimeType}));
+      } catch (error) { get('error').textContent = error.message; }
+    };
+    recording.start();
+    timer = setTimeout(() => {
+      if (recording.state === 'recording') recording.stop();
+    }, 60000);
+    button.textContent = 'Stop and send voice note';
+  } catch (error) {
+    stream?.getTracks().forEach(track => track.stop());
+    throw error;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+get('spotify').onsubmit = action(async () => {
+  const url = new URL(get('track').value);
+  if (url.origin !== 'https://open.spotify.com' || !/^\/track\/[a-zA-Z0-9]{22}$/.test(url.pathname)) {
+    throw new Error('Paste an open.spotify.com track link.');
+  }
+  await send('track', url.origin + url.pathname);
+  get('track').value = '';
+});
+
+if (/^#[\w-]{32}$/.test(location.hash)) get('code').value = location.hash.slice(1);
+const saved = sessionStorage.getItem('duo-room');
+if (saved) {
+  const {credentials, seat} = JSON.parse(saved);
+  enter(credentials, seat);
+}
+
+
