@@ -1,11 +1,6 @@
 import { createLiveSessions } from './rtc.js';
 const get = id => document.getElementById(id);
 let session;
-const player = get('listen-audio');
-let songUrl;
-let joined = false;
-let playback;
-let clockOffset = 0;
 let cursor = 0;
 let recorder;
 let polling;
@@ -43,6 +38,7 @@ function action(handler) {
 const live = createLiveSessions({
   getRoom: () => session?.code,
   getSeat: () => localSeat,
+  onIncoming: () => openScreen('calls'),
   request: (room, method, body) => api('/' + room + '/connection', method, body)
 });
 
@@ -53,22 +49,7 @@ async function send(kind, value, name) {
 
 const emoji = ['💜', '😂', '✨'];
 function render(event) {
-  if (event.kind === 'song') {
-    resetPlayer();
-    const [header, encoded] = event.value.split(',');
-    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
-    songUrl = URL.createObjectURL(new Blob([bytes], {type:header.slice(5).split(';')[0]}));
-    player.src = songUrl;
-    get('listen-status').textContent = event.name;
-    get('listen-play').disabled = false;
-    get('listen-pause').disabled = false;
-    return;
-  }
-  if (event.kind === 'playback') {
-    const [mode, position] = event.value.split(':');
-    playback = {mode, position:Number(position), at:event.at};
-    return;
-  }
+  if (['song', 'playback', 'jam', 'track'].includes(event.kind)) return;
   if (event.kind === 'reaction') {
     const [id, symbol] = JSON.parse(event.value);
     const button = messages.querySelector('[data-id="' + Number(id) + '"]')?.querySelectorAll('.reactions button')[emoji.indexOf(symbol)];
@@ -88,14 +69,11 @@ function render(event) {
   item.classList.toggle('mine', event.sender === localSeat);
   item.textContent = event.sender === localSeat ? 'You \u00b7 ' : 'Friend \u00b7 ';
   if (event.kind === 'text') item.append(event.value);
-  if (event.kind === 'track') item.append('Shared a Spotify track');
-  if (event.kind === 'jam') {
-    const link = document.createElement('a');
-    link.href = event.value;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.textContent = 'Join Jam in Spotify';
-    item.append(link, ' · Playback is controlled in Spotify.');
+  if (event.kind === 'sticker') {
+    const sticker = document.createElement('span');
+    sticker.className = 'sticker';
+    sticker.textContent = event.value;
+    item.append(sticker);
   }
   if (event.kind === 'file') {
     const bytes = Uint8Array.from(atob(event.value), char => char.charCodeAt(0));
@@ -117,6 +95,16 @@ function render(event) {
     if (media.tagName === 'IMG') media.alt = 'Photo or GIF from chat';
     else media.controls = true;
     item.append(media);
+    if (event.kind === 'visual') {
+      const card = document.createElement('article');
+      const preview = media.cloneNode(true);
+      const download = document.createElement('a');
+      download.href = url;
+      download.download = 'duo-' + event.id + '.' + mimeType.split('/')[1];
+      download.textContent = 'Save to device';
+      card.append(preview, download);
+      get('album').prepend(card);
+    }
   }
   const reactions = document.createElement('div');
   reactions.className = 'reactions';
@@ -133,7 +121,7 @@ function render(event) {
   while (messages.children.length > 150) {
     const oldest = messages.firstElementChild;
     const media = oldest.querySelector('img, audio, video, a[download]');
-    if (media) {
+    if (media && !get('album').querySelector('[href=' + JSON.stringify(media.src || media.href) + ']')) {
       const url = media.src || media.href;
       URL.revokeObjectURL(url);
       mediaUrls.delete(url);
@@ -158,12 +146,7 @@ async function poll() {
       render(event);
       cursor = event.id;
     }
-    if (Number.isFinite(data.now)) clockOffset = data.now - Date.now();
     live.setPaired(data.paired);
-    syncPlayer();
-    const track = get('current-track');
-    track.hidden = !data.track;
-    if (data.track) track.href = data.track;
   } catch (error) {
     if (active === session && [401, 404].includes(error.status)) {
       leave();
@@ -197,19 +180,16 @@ get('invite').onclick = action(async () => {
 });
 function leave() {
   live.setPaired(false);
-  resetPlayer();
-  joined = false;
-  get('listen-status').textContent = 'Pick a song to play together. No Spotify account needed.';
   session = undefined;
   clearTimeout(polling);
   if (recorder?.state === 'recording') recorder.stop();
   localStorage.removeItem('duo-room');
   sessionStorage.removeItem('duo-room');
   messages.replaceChildren();
+  get('album').replaceChildren();
   for (const url of mediaUrls) URL.revokeObjectURL(url);
   mediaUrls.clear();
   get('invite').textContent = 'Copy invite';
-  get('current-track').hidden = true;
   get('room').hidden = true;
   get('lobby').hidden = false;
   get('status').textContent = 'Pair with a friend';
@@ -249,12 +229,6 @@ get('attachment').onchange = action(async () => {
   if (file) await sendFile('file', file);
 });
 
-get('jam').onsubmit = action(async () => {
-  const field = get('jam-link');
-  await send('jam', field.value.trim());
-  field.value = '';
-});
-
 get('gif').onchange = action(async () => {
   const file = get('gif').files[0];
   get('gif').value = '';
@@ -284,7 +258,9 @@ get('voice').onclick = action(async () => {
     const chunks = [];
     let timer;
     recording.ondataavailable = event => chunks.push(event.data);
+    const stopWave = drawWave(stream);
     recording.onstop = async () => {
+      stopWave();
       clearTimeout(timer);
       stream.getTracks().forEach(track => track.stop());
       if (recorder === recording) {
@@ -292,7 +268,7 @@ get('voice').onclick = action(async () => {
         button.textContent = 'Record voice note';
       }
       try {
-        if (session === active) await sendFile('voice', new Blob(chunks, {type:mimeType}));
+        if (session === active && !recording.discarded) await sendFile('voice', new Blob(chunks, {type:mimeType}));
       } catch (error) { get('error').textContent = error.message; }
     };
     recording.start();
@@ -306,15 +282,6 @@ get('voice').onclick = action(async () => {
   } finally {
     button.disabled = false;
   }
-});
-
-get('spotify').onsubmit = action(async () => {
-  const url = new URL(get('track').value);
-  if (url.origin !== 'https://open.spotify.com' || !/^\/track\/[a-zA-Z0-9]{22}$/.test(url.pathname)) {
-    throw new Error('Paste an open.spotify.com track link.');
-  }
-  await send('track', url.origin + url.pathname);
-  get('track').value = '';
 });
 
 if (/^#[\w-]{32}$/.test(location.hash)) get('code').value = location.hash.slice(1);
@@ -342,63 +309,115 @@ get('visual').onchange = action(async () => {
   if (file) await sendFile('visual', file);
 });
 
-function resetPlayer() {
-  player.pause();
-  player.removeAttribute('src');
-  player.load();
-  if (songUrl) URL.revokeObjectURL(songUrl);
-  songUrl = undefined;
-  playback = undefined;
-  get('listen-play').disabled = true;
-  get('listen-pause').disabled = true;
+
+const pages = [...document.querySelectorAll('[data-screen]')];
+const tabs = [...document.querySelectorAll('[data-open]')];
+function openScreen(screen) {
+  for (const page of pages) page.hidden = page.dataset.screen !== screen;
+  for (const tab of tabs) {
+    if (tab.dataset.open === screen) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  if (screen === 'chat') messages.scrollTop = messages.scrollHeight;
+}
+for (const tab of tabs) tab.onclick = () => openScreen(tab.dataset.open);
+function applyAppearance() {
+  document.documentElement.dataset.theme = get('theme').value;
+  document.documentElement.style.setProperty('--accent', get('accent').value);
+  localStorage.setItem('duo-theme', get('theme').value);
+  localStorage.setItem('duo-accent', get('accent').value);
+}
+get('theme').value = localStorage.getItem('duo-theme') === 'dark' ? 'dark' : 'light';
+get('accent').value = localStorage.getItem('duo-accent') || '#633a8a';
+get('theme').onchange = applyAppearance;
+get('accent').oninput = applyAppearance;
+applyAppearance();
+
+get('cancel-voice').onclick = () => {
+  if (recorder?.state === 'recording') {
+    recorder.discarded = true;
+    recorder.stop();
+  }
+};
+
+function drawWave(stream) {
+  const canvas = get('wave');
+  const context = canvas.getContext('2d');
+  const started = performance.now();
+  let audio, analyser, samples, frame;
+  try {
+    audio = new AudioContext();
+    analyser = audio.createAnalyser();
+    analyser.fftSize = 256;
+    samples = new Uint8Array(analyser.fftSize);
+    audio.createMediaStreamSource(stream).connect(analyser);
+    audio.resume().catch(() => {});
+  } catch {}
+  get('recording').hidden = false;
+  function draw(now) {
+    const elapsed = Math.floor((now - started) / 1000);
+    get('record-time').textContent = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.beginPath();
+    context.strokeStyle = '#a95aca';
+    context.lineWidth = 2;
+    analyser?.getByteTimeDomainData(samples);
+    const count = samples?.length || 2;
+    for (let index = 0; index < count; index++) {
+      const x = index * canvas.width / (count - 1);
+      const y = (samples?.[index] ?? 128) * canvas.height / 256;
+      if (index === 0) context.moveTo(x, y);
+      else context.lineTo(x, y);
+    }
+    context.stroke();
+    frame = requestAnimationFrame(draw);
+  }
+  frame = requestAnimationFrame(draw);
+  return () => {
+    cancelAnimationFrame(frame);
+    audio?.close().catch(() => {});
+    get('recording').hidden = true;
+  };
 }
 
-function syncPlayer() {
-  if (!joined || !songUrl || !playback || player.readyState === 0) return;
-  const playing = playback.mode === 'play';
-  const elapsed = playing ? Math.max(0, Date.now() + clockOffset - playback.at) / 1000 : 0;
-  const time = Math.min(player.duration || Infinity, playback.position + elapsed);
-  if (Math.abs(player.currentTime - time) > 0.65) player.currentTime = time;
-  if (!playing || time >= player.duration) player.pause();
-  else if (player.paused) player.play().catch(() => {
-    joined = false;
-    get('listen-join').textContent = 'Tap to join listening';
+const stickerPicker = get('stickers');
+const stickerToggle = get('stickers-toggle');
+stickerToggle.onclick = () => {
+  stickerPicker.hidden = !stickerPicker.hidden;
+  stickerToggle.setAttribute('aria-expanded', String(!stickerPicker.hidden));
+};
+for (const symbol of ['💜', '😂', '✨', '🫶', '🥹', '🎉']) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'sticker';
+  button.textContent = symbol;
+  button.setAttribute('aria-label', 'Send ' + symbol + ' sticker');
+  button.onclick = action(async () => {
+    await send('sticker', symbol);
+    stickerPicker.hidden = true;
+    stickerToggle.setAttribute('aria-expanded', 'false');
   });
+  stickerPicker.append(button);
 }
+get('call-fullscreen').onclick = action(async () => {
+  const stage = get('live-stage');
+  if (stage.hidden) throw new Error('Start a video call or screen share first.');
+  if (document.fullscreenElement) await document.exitFullscreen();
+  else if (stage.requestFullscreen) await stage.requestFullscreen();
+  else if (get('live-remote').webkitEnterFullscreen) get('live-remote').webkitEnterFullscreen();
+  else throw new Error('Full screen is unavailable in this browser.');
+});
 
-player.onloadedmetadata = syncPlayer;
-get('song').onchange = action(async () => {
-  const input = get('song');
-  const file = input.files[0];
-  input.value = '';
-  if (!file) return;
-  if (file.size > 2 * 1024 * 1024) throw new Error('Choose an audio file up to 2 MiB');
-  const active = session;
-  const data = await new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error('Could not read the audio file'));
-    reader.readAsDataURL(file);
+const duoGifs = [["Heart","data:image/gif;base64,R0lGODlhGAAYAIAAAPrr/+VQiyH/C05FVFNDQVBFMi4wAwEAAAAh+QQADQAAACwAAAAAGAAYAAAC/wRBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBMAzDMAzDMAxBEARBEARBEATBMAzDMAzDMAxDEARBEARBEATDMAzDMAzDMAzDEARBEARBEATDMAzDMAzDMAzDEARBEARBEATDMAzDMAzDMAzDEARBEARBEATDMAzDMAzDMAzDEARBEARBEATBMAzDMAzDMAxDEARBEARBEATBMAzDMAzDMAxDEARBEARBEARBMAzDMAzDMAxBEARBEARBELIEQRAMwzAMwzAEQRAEQRAEQRAEQRAEwzAMwxAEQRAEQRAEQRAEQRAEwTAMQxAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAFACH5BAANAAAALAAAAAAYABgAAAL/BEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBMEwDEMQBMEwDEMQBEEQBEEQBMMwDMMwDMMwDMMQBEEQBEEQDMMwDMMwDMMwDMMwBEEQBEEwDMMwDMMwDMMwDMMwDEEQBEEwDMMwDMMwDMMwDMMwDEEQBEEwDMMwDMMwDMMwDMMwDEEQBEEwDMMwDMMwDMMwDMMwDEEQBEEwDMMwDMMwDMMwDMMwDEEQBEEwDMMwDMMwDMMwDMMwDEEQBEEQDMMwDMMwDMMwDMMwBEEQBEEQDMMwDMMwDMMwDMMwBEEQBEEQBMMwDMMwDMMwDMMQBEEQBEEQsgTBMAzDMAzDMAxDEARBEARBEARBMAzDMAzDMAxBEARBEARBEARBEAzDMAzDMARBEARBEARBEARBEATDMAzDEARBEARBEARBEARBEATBMAxDEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEAUAIfkEAA0AAAAsAAAAABgAGAAAAv8EQRAEQRAEQRAEQRAEQRAEQRAEQRAEwzAMQxAEwTAMwxAEQRAEQTAMwzAMwzAMwzAMwzAMQRAEQTAMwzAMwzAMwzAMwzAMQRAEwTAMwzAMwzAMwzAMwzAMQxAEwTAMwzAMwzAMwzAMwzAMQxAEwTAMwzAMwzAMwzAMwzAMQxAEwTAMwzAMwzAMwzAMwzAMQxAEwTAMwzAMwzAMwzAMwzAMQxAEwTAMwzAMwzAMwzAMwzAMQxAEwTAMwzAMwzAMwzAMwzAMQxAEQTAMwzAMwzAMwzAMwzAMQRAEQTAMwzAMwzAMwzAMwzAMQRAEQRAMwzAMwzAMwzAMwzAEQRAEQRCyBMMwDMMwDMMwDMMQBEEQBEEQBMMwDMMwDMMwDMMQBEEQBEEQBMEwDMMwDMMwDEMQBEEQBEEQBEEQDMMwDMMwBEEQBEEQBEEQBEEQBMMwDMMQBEEQBEEQBEEQBEEQBMEwDEMQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBQAh+QQADQAAACwAAAAAGAAYAAAC/wRBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEATBMAxDEATBMAxDEARBEARBEATDMAzDMAzDMAzDEARBEARBEAzDMAzDMAzDMAzDMARBEARBMAzDMAzDMAzDMAzDMAxBEARBMAzDMAzDMAzDMAzDMAxBEARBMAzDMAzDMAzDMAzDMAxBEARBMAzDMAzDMAzDMAzDMAxBEARBMAzDMAzDMAzDMAzDMAxBEARBMAzDMAzDMAzDMAzDMAxBEARBEAzDMAzDMAzDMAzDMARBEARBEAzDMAzDMAzDMAzDMARBEARBEATDMAzDMAzDMAzDEARBEARBELIEwTAMwzAMwzAMQxAEQRAEQRAEQTAMwzAMwzAMQRAEQRAEQRAEQRAMwzAMwzAEQRAEQRAEQRAEQRAEwzAMwxAEQRAEQRAEQRAEQRAEwTAMQxAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAFADs="],["Sparkle","data:image/gif;base64,R0lGODlhGAAYAIAAAPrr/6Zk5CH/C05FVFNDQVBFMi4wAwEAAAAh+QQADQAAACwAAAAAGAAYAAAC/wRBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBMAxBEARBEARBEARBEARBEARBMAxBEARBEARBEARBEARBEATBMAxDEARBEARBEARBEARBEATDMAzDEARBEARBEARBEARBEAzDMAzDMARBEARBEARBEARBEAzDMAzDMARBEARBEARBEARBEATDMAzDEARBEARBEARBELIEQRAEwTAMQxAEQRAEQRAEQRAEQRAEQTAMQRAEQRAEQRAEQRAEQRAEQTAMQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAFACH5BAANAAAALAAAAAAYABgAAAL/BEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEwDEEQBEEQBEEQBEEQBEEQBMEwDEMQBEEQBEEQBEEQBEEQBMMwDMMQBEEQBEEQBEEQBEEQDMMwDMMwBEEQBEEQBEEQBEEQDMMwDMMwBEEQBEEQBEEQBEEwDMMwDMMwDEEQBEEQBEEQBEEwDMMwDMMwDEEQBEEQBEEQBEEQDMMwDMMwBEEQBEEQBEEQsgRBEAzDMAzDMARBEARBEARBEARBEATDMAzDEARBEARBEARBEARBEATBMAxDEARBEARBEARBEARBEARBMAxBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEAUAIfkEAA0AAAAsAAAAABgAGAAAAv8EQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQTAMQRAEQRAEQRAEQRAEQRAEwTAMQxAEQRAEQRAEQRAEQRAEwzAMwxAEQRAEQRAEQRAEQRAEwzAMwxAEQRAEQRAEQRAEQRAMwzAMwzAEQRAEQRAEQRAEQTAMwzAMwzAMQRAEQRAEQRAEwTAMwzAMwzAMQxAEQRAEQRAEwTAMwzAMwzAMQxAEQRAEQRAEQTAMwzAMwzAMQRAEQRAEQRCyBEEQDMMwDMMwBEEQBEEQBEEQBEEQBMMwDMMQBEEQBEEQBEEQBEEQBMMwDMMQBEEQBEEQBEEQBEEQBMEwDEMQBEEQBEEQBEEQBEEQBEEwDEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBQAh+QQADQAAACwAAAAAGAAYAAAC/wRBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBMAxBEARBEARBEARBEARBEATBMAxDEARBEARBEARBEARBEATDMAzDEARBEARBEARBEARBEAzDMAzDMARBEARBEARBEARBEAzDMAzDMARBEARBEARBEARBMAzDMAzDMAxBEARBEARBEARBMAzDMAzDMAxBEARBEARBEARBEAzDMAzDMARBEARBEARBELIEQRAMwzAMwzAEQRAEQRAEQRAEQRAEwzAMwxAEQRAEQRAEQRAEQRAEwTAMQxAEQRAEQRAEQRAEQRAEQTAMQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAFADs="],["Confetti","data:image/gif;base64,R0lGODlhGAAYAIAAAPrr/zirkSH/C05FVFNDQVBFMi4wAwEAAAAh+QQADQAAACwAAAAAGAAYAAAC/wTBEAzBEAzBEAzBEAzBEAxBEARBMARDMARDMARDMARDMARDEARBEAzBEAzBEAzBEAzBEAxBEARBEARDMARDMARDMARDMARBEARBEARBEATBEAzBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBEARBMARDMARDMARBEARBEARBEAzBEAzBEAzBEAzBEARBEARBMARDMARDMARDMARDMARBEATBEAzBEAzBEAzBEAzBEAxBEARBMARDMARDMARDMARDMARDEARBEAzBEAzBEAzBEAzBEAxBEARBELIEQzAEQzAEQzAEQzAEQRAEQRAEQRAMwRAMwRAMQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQzAEQxAEQRAEQRAEQRAMwRAMwRAMwRAMwRAEQRAEQTAEQzAEQzAEQzAEQzAEQRAEwRAMwRAMwRAMwRAMwRAMQRAEQTAEQzAEQzAEQzAEQzAEQxAFACH5BAANAAAALAAAAAAYABgAAAL/BEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQDEEQBEEQBEEwBMEQBEMQDEEwBEMQDEEwBMEQBEEwBEEQBEEQDEEwBEEQBEEwBMEQBEEQBEEQBEEQBEEQBEEQBEEQBEMQDEEwBEMQDEEwBMEQBEEwDEEQBEMQDEEwBEEQDEEwBMEQBEEQBEEQBEEQBEEQBEEQBEEQBEMQDEEwBEMQDEEwBMEQBEEwDEEQBEMQDEEwBEEQDEEwBMEQBEEQBEEQBEEQBEEQBEEQBEEQBEMQDEEwBEMQDEEwBMEQBEEwDEEQBEMQDEEwBMEQDEEwBMEQBEEQBEEQBEEQBEEQBEEQBEEQBEMQsgxBMARBEAxBMATBEARBMAxBEARDEAxBMATBEAxBMATBEARBEARBEARBEARBEARBEARBEARDEAxBMARBEAxBMATBEARBMAxBEARDEAxBMATBEAxBMATBEARBEARBEARBEARBEARBEARBEARDEAxBEARBEAxBMARBEARBEAxBEARDEAxBMATBEAxBMATBEARDEAxBEARBEARBMARBEARBEARBEARBEARBEARBEARBEARBEAUAIfkEAA0AAAAsAAAAABgAGAAAAv8EQRAEQRAEQRAEQRAEQRAEQRAMQTAEwRAEQxAMQTAEQTAEwRAEQxAMQRAMQTAEwRAEQxAMQTAEQRAEQRAEQRAEQRAEQRAEQRAMQTAEwRAEQxAMQTAEQTAEwRAEQRAEQRAEQRAEQRAEQRAEQRAEQxAMQRAMQTAEwRAEQxAMQTAMQTAEwRAEQxAMQTAEQTAEwRAEQRAEQRAEQRAEQRAEQRAEQRAEQxAMQRAMQTAEwRAEQxAMQTAEQRAEQRAEQRAEQRAEQRAEQRAMQTAEwRAEQxAMQTAEQTAEwRAEQxAMQRAMQTAEwRAEQxAMQTAEQRAEQRAEQRAEQRAEQRAEQRAMQTCyBMEQBEMQDEEwBEEwBMEQBEEQBEEQBEEQBEEQBEEQBEEQBEMQDEEQDEEwBMEQBEMQDEEwDEEwBMEQBEMQDEEwBEEwBMEQBEEQBEEQBEEQBEEQBEEQBEEQBEMQDEEQDEEwBMEQBEMQDEEwBEEQBEEQBEEQBEEQBEEQBEEQDEEwBMEQBEMQDEEwBEEwBMEQBEMQDEEQDEEwBMEQBEMQDEEwBEEQBEEQBEEQBEEQBEEQBEEQBQAh+QQADQAAACwAAAAAGAAYAAAC/wRBEARBEARBEARBEARBEARBEARBEARBEAxBEARBEARBMATBEARDEAxBMARDEAxBMATBEARBMARBEARBEAxBMARBEARBMATBEARBEARBEARBEARBEARBEARBEARDEAxBMARDEAxBMATBEARBMAxBEARDEAxBMARBEAxBMATBEARBEARBEARBEARBEARBEARBEARDEAxBMARDEAxBMATBEARBMAxBEARDEAxBMARBEAxBMATBEARBEARBEARBEARBEARBEARBEARDEAxBMARDEAxBMATBEARBMAxBEARDEAxBMATBEAxBMATBEARBEARBEARBEARBEARBEARBEARDELIMQTAEQRAMQTAEwRAEQTAMQRAEQxAMQTAEwRAMQTAEwRAEQRAEQRAEQRAEQRAEQRAEQRAEQxAMQTAEQRAMQTAEwRAEQTAMQRAEQxAMQTAEwRAMQTAEwRAEQRAEQRAEQRAEQRAEQRAEQRAEQxAMQRAEQRAMQTAEQRAEQRAMQRAEQxAMQTAEwRAMQTAEwRAEQxAMQRAEQRAEQTAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAFADs="]];
+for (const [label, source] of duoGifs) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label + ' GIF';
+  button.onclick = action(async () => {
+    await send('gif', source);
+    stickerPicker.hidden = true;
+    stickerToggle.setAttribute('aria-expanded', 'false');
   });
-  if (active === session) await send('song', data, file.name.slice(0, 180));
-});
-get('listen-join').onclick = action(async () => {
-  if (!songUrl) throw new Error('Choose a song first');
-  await player.play();
-  joined = true;
-  get('listen-join').textContent = 'Listening joined';
-  if (!playback || playback.mode === 'pause') player.pause();
-  syncPlayer();
-});
-get('listen-play').onclick = action(async () => {
-  if (!joined) throw new Error('Tap Join listening first');
-  const position = player.ended ? 0 : player.currentTime;
-  await send('playback', 'play:' + position.toFixed(3));
-});
-get('listen-pause').onclick = action(() => {
-  const position = playback?.mode === 'play'
-    ? playback.position + Math.max(0, Date.now() + clockOffset - playback.at) / 1000
-    : player.currentTime;
-  return send('playback', 'pause:' + Math.min(player.duration || position, position).toFixed(3));
-});
+  stickerPicker.append(button);
+}
 
