@@ -43,16 +43,33 @@
 <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
 <label for="accent">Accent color</label><input id="accent" type="color" value="#633a8a">
 </section>
+<section data-screen="together" hidden>
+<h2>Together</h2>
+<p id="streak">0 day streak</p>
+<button id="check-in" type="button">Check in today</button>
+<form id="nudge-form"><label for="nudge">Send a nudge</label><div class="row">
+<select id="nudge-preset" aria-label="Nudge preset"><option>Thinking of you</option><option>Miss you</option><option>Happy</option><option>Bored</option></select>
+<input id="nudge" placeholder="Or write your own" maxlength="120"><button>Send nudge</button>
+</div></form>
+<form id="plan-form"><label for="plan-title">Plan a hangout</label><div class="row">
+<input id="plan-title" placeholder="What are we doing?" maxlength="120" required>
+<input id="plan-date" type="datetime-local" aria-label="Hangout date and time" required><button>Save plan</button>
+</div></form>
+<p id="countdown" role="status"></p>
+<h3>Memory wall</h3><div id="memories"></div>
+</section>
+<dialog id="nudge-pop"><p id="nudge-text"></p><form method="dialog"><button>Close</button></form></dialog>
 <nav id="room-nav" aria-label="Duo screens">
 <button type="button" data-open="chat" aria-current="page">Chat</button>
 <button type="button" data-open="calls">Calls</button>
 <button type="button" data-open="album">Album</button>
-<button type="button" data-open="settings">Settings</button>
+<button type="button" data-open="together">Together</button><button type="button" data-open="settings">Settings</button>
 </nav>
 </section>
 <p id="error" role="alert"></p>
 </main></body>
 </html>
+
 
 
 
