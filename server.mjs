@@ -95,7 +95,7 @@ createServer(async (req, res) => {
     if (match[2] !== 'events') return reply(res, 405, {error:'Method unavailable'});
     if (req.method === 'GET') {
       const after = Number(url.searchParams.get('after')) || 0;
-      return reply(res, 200, {paired:room.members.length === 2, track:room.track, events:room.events.filter(event => event.id > after)});
+      return reply(res, 200, {paired:room.members.length === 2, now:Date.now(), track:room.track, events:room.events.filter(event => event.id > after)});
     }
     if (req.method !== 'POST') return reply(res, 405, {error:'Method unavailable'});
     const {kind, value, name} = await readBody(req);
@@ -103,6 +103,7 @@ createServer(async (req, res) => {
     if (kind === 'reaction' && typeof value === 'string' && value.length < 64) {
       try { reaction = JSON.parse(value); } catch {}
     }
+    const audioPattern = /^data:audio\/(?:mpeg|mp4|ogg|wav|webm);base64,[A-Za-z0-9+/]+={0,2}$/;
     const valid = typeof value === 'string' && (
       (kind === 'file' && typeof name === 'string' && name.length > 0 && name.length <= 180 &&
         !/[\u0000-\u001f\u007f/\\]/.test(name) &&
@@ -112,6 +113,8 @@ createServer(async (req, res) => {
       (kind === 'reaction' && Array.isArray(reaction) && reaction.length === 2 &&
         Number.isSafeInteger(reaction[0]) && ['💜', '😂', '✨'].includes(reaction[1])) ||
       (kind === 'visual' && /^data:(image\/(jpeg|png|webp)|video\/(mp4|webm));base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
+      (kind === 'song' && typeof name === 'string' && name.length > 0 && name.length <= 180 && audioPattern.test(value)) ||
+      (kind === 'playback' && /^(play|pause):\d+(?:\.\d{1,3})?$/.test(value) && Number(value.split(':')[1]) <= 86400) ||
       (kind === 'text' && value.trim() && value.length <= 4000) ||
       (kind === 'track' && /^https:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]{22}$/.test(value)) ||
       (kind === 'gif' && /^data:image\/gif;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
@@ -124,8 +127,11 @@ createServer(async (req, res) => {
     if (kind === 'reaction' && !current.events.some(event => event.id === reaction[0] && event.kind !== 'reaction')) {
       return reply(res, 404, {error:'That message is no longer available'});
     }
+    if (kind === 'playback' && !current.events.some(event => event.kind === 'song')) {
+      return reply(res, 409, {error:'Choose a song first'});
+    }
     if (kind === 'track') current.track = value;
-    add(current, kind === 'file' ? {kind, value, sender, name} : {kind, value, sender});
+    add(current, {kind, value, sender, name, at:Date.now()});
     save(match[1], current);
     return reply(res, 201, {});
   } catch (error) {
@@ -134,5 +140,6 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
 
 
