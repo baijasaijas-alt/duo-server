@@ -13,15 +13,15 @@
 <button id="create">Create an invite</button>
 <form id="join"><label for="code">Invite code</label><div class="row"><input id="code" required pattern="[A-Za-z0-9_-]{32}" autocomplete="off"><button>Join</button></div></form>
 </section>
-<section id="room" hidden><h2>Bestie chat</h2>
-<section id="live" aria-labelledby="live-title">
+<section id="room" hidden>
+<section id="live" data-screen="calls" aria-labelledby="live-title" hidden>
 <h2 id="live-title">Hang out live</h2>
 <div class="row">
 <button id="voice-call" type="button" disabled>☎ Voice call</button>
 <button id="video-call" type="button" disabled>▣ Video call</button>
 <button id="screen-call" type="button" disabled>↗ Request screen</button>
 </div>
-<p id="live-status" role="status">Invite your friend to get started.</p>
+<button id="call-fullscreen" type="button">Full screen</button><p id="live-status" role="status">Invite your friend to get started.</p>
 <div class="row">
 <button id="live-accept" type="button" hidden>Accept</button>
 <button id="live-stop" type="button" hidden>Stop</button>
@@ -31,30 +31,31 @@
 <video id="live-local" autoplay playsinline muted></video>
 <span id="live-pointer" aria-hidden="true" hidden></span>
 </div>
-</section>
+</section><div data-screen="chat"><h2>Bestie chat</h2><div id="messages" role="log" aria-label="Messages"></div>
+<form id="chat"><div class="row"><input id="message" aria-label="Message" maxlength="4000" placeholder="Message your bestie" required><button>Send</button></div></form>
+<div class="row"><button id="stickers-toggle" type="button" aria-controls="stickers" aria-expanded="false">GIFs &amp; stickers</button><label class="button">Upload GIF<input id="gif" type="file" accept="image/gif"></label><label class="button">Photo or video<input id="visual" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"></label><label class="button">Send file<input id="attachment" type="file"></label><button id="voice">Record voice note</button></div><div id="stickers" class="row" hidden></div><div id="recording" hidden><canvas id="wave" width="320" height="48" aria-label="Recording waveform"></canvas><output id="record-time">0:00</output><button id="cancel-voice" type="button">Cancel</button></div>
+</div>
+<section data-screen="album" hidden><h2>Our album</h2><p>Photos and videos shared in this room.</p><div id="album"></div></section>
+<section data-screen="settings" hidden><h2>Room settings</h2>
 <div class="row"><button id="invite">Copy invite</button><button id="notify">Enable alerts</button><button id="leave">Unpair</button></div>
 <details><summary>Show invite code</summary><code id="invite-code"></code></details>
-<div id="messages" role="log" aria-label="Messages"></div>
-<form id="chat"><div class="row"><input id="message" aria-label="Message" maxlength="4000" placeholder="Message your bestie" required><button>Send</button></div></form>
-<div class="row"><label class="button">Send GIF<input id="gif" type="file" accept="image/gif"></label><label class="button">Photo or video<input id="visual" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"></label><label class="button">Send file<input id="attachment" type="file"></label><button id="voice">Record voice note</button></div>
-<section class="listen" aria-labelledby="listen-title">
-<h2 id="listen-title">🎧 Listen together</h2>
-<p id="listen-status" role="status">Pick a song to play together. No Spotify account needed.</p>
-<div class="row">
-<label class="button">Choose a song<input id="song" type="file" accept="audio/mpeg,audio/mp4,audio/ogg,audio/wav,audio/webm"></label>
-<button id="listen-join" type="button">Join listening</button>
-<button id="listen-play" type="button" disabled>Play for both</button>
-<button id="listen-pause" type="button" disabled>Pause for both</button>
-</div>
-<audio id="listen-audio" preload="auto"></audio>
+<label for="theme">Appearance</label>
+<select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+<label for="accent">Accent color</label><input id="accent" type="color" value="#633a8a">
 </section>
-<form id="jam"><label for="jam-link">Spotify Jam invite</label><div class="row"><input id="jam-link" type="url" placeholder="Paste the invite from Spotify" required><button>Share Jam</button></div></form>
-<form id="spotify"><label for="track">Shared Spotify track</label><div class="row"><input id="track" type="url" placeholder="Paste a Spotify track link" required><button>Share</button></div></form>
-<a id="current-track" target="_blank" rel="noopener" hidden>Open shared track in Spotify</a>
+<nav id="room-nav" aria-label="Duo screens">
+<button type="button" data-open="chat" aria-current="page">Chat</button>
+<button type="button" data-open="calls">Calls</button>
+<button type="button" data-open="album">Album</button>
+<button type="button" data-open="settings">Settings</button>
+</nav>
 </section>
 <p id="error" role="alert"></p>
 </main></body>
 </html>
+
+
+
 
 
 
