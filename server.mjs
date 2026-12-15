@@ -48,6 +48,7 @@ function add(room, event) {
 }
 
 const sessions = new Map();
+const locations = new Map();
 const requestWindow = 90_000;
 const sessionWindow = 30 * 60_000;
 const relayUrls = (process.env.DUO_TURN_URLS || '').split(',').filter(Boolean);
@@ -90,6 +91,9 @@ async function connection(req, res, code, sender) {
 }
 
 setInterval(() => {
+  for (const [code, positions] of locations) {
+    if (positions.every(position => !position || position.at <= Date.now() - 90000)) locations.delete(code);
+  }
   for (const [code, state] of sessions) {
     if (state.expires <= Date.now()) sessions.delete(code);
   }
@@ -125,7 +129,7 @@ createServer(async (req, res) => {
       save(code, {members:[member], events:[], seq:0, bytes:0, track:null});
       return reply(res, 201, {code, member});
     }
-    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair|connection)$/.exec(url.pathname);
+    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair|connection|location)$/.exec(url.pathname);
     const room = match && getRoom(match[1]);
     if (!room) return reply(res, 404, {error:'Room unavailable or expired'});
     if (match[2] === 'join' && req.method === 'POST') {
@@ -139,7 +143,27 @@ createServer(async (req, res) => {
     if (sender < 0) return reply(res, 401, {error:'Room membership required'});
     if (match[2] === 'unpair' && req.method === 'POST') {
       sessions.delete(match[1]);
+      locations.delete(match[1]);
       deleteRoom.run(match[1]);
+      return reply(res, 200, {});
+    }
+    if (match[2] === 'location') {
+      const code = match[1];
+      if (room.members.length !== 2) return reply(res, 403, {error:'Pair with your friend first'});
+      if (req.method === 'GET') {
+        const position = locations.get(code)?.[1 - sender];
+        return reply(res, 200, {position:position?.at > Date.now() - 90000 ? position : null});
+      }
+      if (req.method !== 'POST') return reply(res, 405, {error:'Method unavailable'});
+      const {lat, lon, stop} = await readBody(req);
+      if (getRoom(code)?.members[sender] !== room.members[sender]) return reply(res, 403, {error:'Room ended'});
+      const positions = locations.get(code) || [null, null];
+      if (stop === true) positions[sender] = null;
+      else if (Number.isFinite(lat) && Math.abs(lat) <= 90 && Number.isFinite(lon) && Math.abs(lon) <= 180) {
+        positions[sender] = {lat, lon, at:Date.now()};
+      } else return reply(res, 400, {error:'Invalid location'});
+      if (positions.some(Boolean)) locations.set(code, positions);
+      else locations.delete(code);
       return reply(res, 200, {});
     }
     if (match[2] === 'connection') {
@@ -149,7 +173,7 @@ createServer(async (req, res) => {
     if (match[2] !== 'events') return reply(res, 405, {error:'Method unavailable'});
     if (req.method === 'GET') {
       const after = Number(url.searchParams.get('after')) || 0;
-      return reply(res, 200, {paired:room.members.length === 2, now:Date.now(), track:room.track, events:room.events.filter(event => event.id > after)});
+      return reply(res, 200, {paired:room.members.length === 2, game:room.game, watch:room.watch, photoDays:room.photoDays, now:Date.now(), track:room.track, events:room.events.filter(event => event.id > after)});
     }
     if (req.method !== 'POST') return reply(res, 405, {error:'Method unavailable'});
     const {kind, value, name} = await readBody(req);
@@ -166,6 +190,9 @@ createServer(async (req, res) => {
       (kind === 'jam' && value.length <= 2048 && /^https:\/\/(?:spotify\.link\/[a-zA-Z0-9_-]+|open\.spotify\.com\/(?:jam|socialsession)\/[a-zA-Z0-9_-]+)(?:\?[^\s#]*)?$/.test(value)) ||
       (kind === 'reaction' && Array.isArray(reaction) && reaction.length === 2 &&
         Number.isSafeInteger(reaction[0]) && ['💜', '😂', '✨'].includes(reaction[1])) ||
+      (kind === 'daily-photo' && /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
+      (kind === 'watch' && /^(select:\d{1,12}|(?:play|pause):\d{1,5}(?:\.\d{1,3})?)$/.test(value)) ||
+      (kind === 'game' && /^(reset|[1-9])$/.test(value)) ||
       (kind === 'visual' && /^data:(image\/(jpeg|png|webp)|video\/(mp4|webm));base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
       (kind === 'song' && typeof name === 'string' && name.length > 0 && name.length <= 180 && audioPattern.test(value)) ||
       (kind === 'playback' && /^(play|pause):\d+(?:\.\d{1,3})?$/.test(value) && Number(value.split(':')[1]) <= 86400) ||
@@ -191,12 +218,38 @@ createServer(async (req, res) => {
       return reply(res, 409, {error:'Choose a song first'});
     }
     if (kind === 'pin' && !current.events.some(event => event.id === Number(value) &&
-        ['text','visual','voice','gif','file','sticker'].includes(event.kind))) {
+        ['text','visual','daily-photo','voice','gif','file','sticker'].includes(event.kind))) {
       return reply(res, 404, {error:'That message is no longer available'});
     }
     if (kind === 'checkin' && current.events.some(event => event.kind === 'checkin' &&
         event.sender === sender && Math.floor(event.at / 86400000) === Math.floor(Date.now() / 86400000))) {
       return reply(res, 200, {});
+    }
+    if (kind === 'watch') {
+      const [mode, number] = value.split(':');
+      if (mode === 'select') {
+        const target = current.events.find(event => event.id === Number(number) &&
+          event.kind === 'visual' && event.value.startsWith('data:video/'));
+        if (!target) return reply(res, 404, {error:'That video is unavailable'});
+        current.watch = {id:target.id, mode:'pause', position:0, at:Date.now()};
+      } else {
+        if (!current.watch) return reply(res, 409, {error:'Choose a video first'});
+        current.watch = {...current.watch, mode, position:Number(number), at:Date.now()};
+      }
+      save(match[1], current);
+      return reply(res, 201, {});
+    }
+    if (kind === 'game') {
+      const game = current.game || {tile:0, last:null};
+      if (value === 'reset') current.game = {tile:0,last:null};
+      else if (Number(value) === game.tile + 1 && game.last !== sender && current.members.length === 2) {
+        current.game = {tile:Number(value),last:sender};
+      } else return reply(res, 409, {error:'Wait for your friend or choose the next tile'});
+    }
+    if (kind === 'daily-photo') {
+      const day = Math.floor(Date.now() / 86400000);
+      current.photoDays ||= {};
+      current.photoDays[day] = (current.photoDays[day] || 0) | (1 << sender);
     }
     if (kind === 'track') current.track = value;
     add(current, {kind, value, sender, name, at:Date.now()});
@@ -208,6 +261,8 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
+
 
 
 
