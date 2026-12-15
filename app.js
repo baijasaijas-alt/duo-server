@@ -1,3 +1,4 @@
+import { createLiveSessions } from './rtc.js';
 const get = id => document.getElementById(id);
 let session;
 const player = get('listen-audio');
@@ -38,6 +39,12 @@ function action(handler) {
     catch (error) { get('error').textContent = error.message; }
   };
 }
+
+const live = createLiveSessions({
+  getRoom: () => session?.code,
+  getSeat: () => localSeat,
+  request: (room, method, body) => api('/' + room + '/connection', method, body)
+});
 
 const eventPath = () => '/' + session.code + '/events';
 async function send(kind, value, name) {
@@ -152,6 +159,7 @@ async function poll() {
       cursor = event.id;
     }
     if (Number.isFinite(data.now)) clockOffset = data.now - Date.now();
+    live.setPaired(data.paired);
     syncPlayer();
     const track = get('current-track');
     track.hidden = !data.track;
@@ -188,6 +196,7 @@ get('invite').onclick = action(async () => {
   get('invite').textContent = 'Invite copied';
 });
 function leave() {
+  live.setPaired(false);
   resetPlayer();
   joined = false;
   get('listen-status').textContent = 'Pick a song to play together. No Spotify account needed.';
@@ -392,3 +401,4 @@ get('listen-pause').onclick = action(() => {
     : player.currentTime;
   return send('playback', 'pause:' + Math.min(player.duration || position, position).toFixed(3));
 });
+
