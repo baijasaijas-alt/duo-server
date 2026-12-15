@@ -35,18 +35,35 @@
 <form id="chat"><div class="row"><input id="message" aria-label="Message" maxlength="4000" placeholder="Message your bestie" required><button>Send</button></div></form>
 <div class="row"><button id="stickers-toggle" type="button" aria-controls="stickers" aria-expanded="false">GIFs &amp; stickers</button><label class="button">Upload GIF<input id="gif" type="file" accept="image/gif"></label><label class="button">Photo or video<input id="visual" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm"></label><label class="button">Send file<input id="attachment" type="file"></label><button id="voice">Record voice note</button></div><div id="stickers" class="row" hidden></div><div id="recording" hidden><canvas id="wave" width="320" height="48" aria-label="Recording waveform"></canvas><output id="record-time">0:00</output><button id="cancel-voice" type="button">Cancel</button></div>
 </div>
-<section data-screen="album" hidden><h2>Our album</h2><p>Photos and videos shared in this room.</p><div id="album"></div></section>
+<section data-screen="album" hidden><h2>Our album</h2>
+<div class="row"><button id="camera-open" type="button">Open camera</button>
+<label for="camera-effect">Camera effect</label>
+<select id="camera-effect"><option value="none">Original</option><option value="space">🧑‍🚀 Space helmet</option><option value="forest">🍃 Forest crown</option><option value="party">🎉 Party face</option><option value="comic">💥 Comic colors</option></select></div>
+<div id="camera-tools" hidden><canvas id="camera-view" width="640" height="480" aria-label="Filtered camera preview"></canvas>
+<div class="row"><button id="camera-photo" type="button">Send daily photo</button><button id="camera-video" type="button">Record clip</button><button id="camera-close" type="button">Close camera</button></div></div><p>Photos and videos shared in this room.</p><div id="album"></div></section>
 <section data-screen="settings" hidden><h2>Room settings</h2>
 <div class="row"><button id="invite">Copy invite</button><button id="notify">Enable alerts</button><button id="leave">Unpair</button></div>
 <details><summary>Show invite code</summary><code id="invite-code"></code></details>
 <label for="theme">Appearance</label>
 <select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select>
+<label for="wallpaper">Wallpaper</label>
+<select id="wallpaper"><option value="plain">Plain</option><option value="space">Astronauts &amp; stars</option><option value="forest">Trees &amp; leaves</option><option value="party">Confetti party</option></select>
+<label for="wallpaper-file">Custom wallpaper picture</label><input id="wallpaper-file" type="file" accept="image/png,image/jpeg,image/webp">
+<button id="wallpaper-clear" type="button">Remove custom wallpaper</button>
 <label for="accent">Accent color</label><input id="accent" type="color" value="#633a8a">
 </section>
 <section data-screen="together" hidden>
 <h2>Together</h2>
 <p id="streak">0 day streak</p>
-<button id="check-in" type="button">Check in today</button>
+<button id="check-in" type="button">Send your daily camera photo</button>
+<h3>Co-op puzzle</h3><p>Take turns lighting tiles from 1 to 9.</p><div id="game-grid" aria-label="Co-op puzzle"></div><p id="game-status"></p><button id="game-reset" type="button">Play again</button>
+<h3>Watch together</h3>
+<p>Pick a shared album video to sync play, pause, and seeking.</p>
+<div id="watch-panel" hidden>
+<video id="watch-video" playsinline preload="metadata"></video>
+<div class="row"><button id="watch-join" type="button">Join playback</button><button id="watch-play" type="button">Play together</button><button id="watch-pause" type="button">Pause together</button><input id="watch-seek" type="range" min="0" value="0" step=".25" aria-label="Seek together"></div>
+</div>
+<h3>Live location</h3><p id="location-state" role="status">Location is off.</p><div class="row"><button id="location-start" type="button">Share location while Duo is open</button><button id="location-stop" type="button" disabled>Stop sharing</button></div><p id="friend-location"></p>
 <form id="nudge-form"><label for="nudge">Send a nudge</label><div class="row">
 <select id="nudge-preset" aria-label="Nudge preset"><option>Thinking of you</option><option>Miss you</option><option>Happy</option><option>Bored</option></select>
 <input id="nudge" placeholder="Or write your own" maxlength="120"><button>Send nudge</button>
@@ -69,6 +86,8 @@
 <p id="error" role="alert"></p>
 </main></body>
 </html>
+
+
 
 
 
