@@ -39,8 +39,25 @@ async function send(kind, value, name) {
   await api(eventPath(), 'POST', {kind, value, name});
 }
 
+const emoji = ['💜', '😂', '✨'];
 function render(event) {
+  if (event.kind === 'reaction') {
+    const [id, symbol] = JSON.parse(event.value);
+    const button = messages.querySelector('[data-id="' + Number(id) + '"]')?.querySelectorAll('.reactions button')[emoji.indexOf(symbol)];
+    if (button) {
+      const seats = new Set((button.dataset.seats || '').split(',').filter(Boolean));
+      const seat = String(event.sender);
+      if (seats.has(seat)) seats.delete(seat);
+      else seats.add(seat);
+      button.dataset.seats = [...seats].join(',');
+      button.textContent = symbol + (seats.size ? ' ' + seats.size : '');
+      button.setAttribute('aria-pressed', String(seats.has(String(localSeat))));
+    }
+    return;
+  }
   const item = document.createElement('article');
+  item.dataset.id = event.id;
+  item.classList.toggle('mine', event.sender === localSeat);
   item.textContent = event.sender === localSeat ? 'You \u00b7 ' : 'Friend \u00b7 ';
   if (event.kind === 'text') item.append(event.value);
   if (event.kind === 'track') item.append('Shared a Spotify track');
@@ -61,22 +78,33 @@ function render(event) {
     mediaUrls.add(link.href);
     item.append(link);
   }
-  if (event.kind === 'voice' || event.kind === 'gif') {
+  if (['voice', 'gif', 'visual'].includes(event.kind)) {
     const [header, data] = event.value.split(',');
     const mimeType = header.slice(5).split(';')[0];
     const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
     const url = URL.createObjectURL(new Blob([bytes], {type:mimeType}));
     mediaUrls.add(url);
-    const media = document.createElement(event.kind === 'gif' ? 'img' : 'audio');
+    const media = document.createElement(mimeType.startsWith('image/') ? 'img' : mimeType.startsWith('video/') ? 'video' : 'audio');
     media.src = url;
-    if (event.kind === 'gif') media.alt = 'GIF attachment';
+    if (media.tagName === 'IMG') media.alt = 'Photo or GIF from chat';
     else media.controls = true;
     item.append(media);
   }
+  const reactions = document.createElement('div');
+  reactions.className = 'reactions';
+  for (const symbol of emoji) {
+    const button = document.createElement('button');
+    button.textContent = symbol;
+    button.setAttribute('aria-label', 'React ' + symbol);
+    button.setAttribute('aria-pressed', 'false');
+    button.onclick = action(() => send('reaction', JSON.stringify([event.id, symbol])));
+    reactions.append(button);
+  }
+  item.append(reactions);
   messages.append(item);
   while (messages.children.length > 150) {
     const oldest = messages.firstElementChild;
-    const media = oldest.querySelector('img, audio, a[download]');
+    const media = oldest.querySelector('img, audio, video, a[download]');
     if (media) {
       const url = media.src || media.href;
       URL.revokeObjectURL(url);
@@ -93,6 +121,11 @@ async function poll() {
     const data = await api(eventPath() + '?after=' + cursor);
     if (active !== session) return;
     get('status').textContent = data.paired ? 'Room paired' : 'Waiting for your friend';
+    const incoming = cursor > 0 && data.events.some(event => event.sender !== localSeat && event.kind !== 'reaction');
+    if (incoming && document.hidden && 'Notification' in window && Notification.permission === 'granted' && alerts) {
+      try { await alerts.showNotification('Duo 💜', {body:'Your bestie sent a message', tag:'duo-chat'}); } catch {}
+      if (active !== session) return;
+    }
     for (const event of data.events) {
       render(event);
       cursor = event.id;
@@ -255,3 +288,21 @@ if (saved) {
   const {credentials, seat} = JSON.parse(saved);
   enter(credentials, seat);
 }
+
+let alerts;
+get('notify').onclick = action(async () => {
+  if (!('Notification' in window) || !('serviceWorker' in navigator)) {
+    throw new Error('This browser cannot show Duo alerts here.');
+  }
+  if (await Notification.requestPermission() !== 'granted') throw new Error('Allow notifications in your browser settings to enable alerts.');
+  alerts = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  get('notify').textContent = 'Alerts enabled';
+});
+if ('serviceWorker' in navigator) navigator.serviceWorker.getRegistration().then(registration => { alerts ||= registration; }).catch(() => {});
+
+get('visual').onchange = action(async () => {
+  const file = get('visual').files[0];
+  get('visual').value = '';
+  if (file) await sendFile('visual', file);
+});
