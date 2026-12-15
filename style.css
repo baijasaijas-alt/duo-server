@@ -32,3 +32,4 @@ a{color:#683398}
 @keyframes arrive{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
 @keyframes sway{50%{transform:rotate(10deg) translateY(-4px)}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+.listen{margin-top:1rem;background:linear-gradient(130deg,#f4e2ff,#ffe6df);box-shadow:none;border-color:#f0d6fa}.listen p{overflow-wrap:anywhere}
