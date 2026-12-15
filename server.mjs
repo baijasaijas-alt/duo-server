@@ -7,6 +7,7 @@ const db = new DatabaseSync(process.env.DUO_DB || 'duo.sqlite');
 db.exec('PRAGMA journal_mode = WAL; CREATE TABLE IF NOT EXISTS rooms (code TEXT PRIMARY KEY, updated INTEGER NOT NULL, state TEXT NOT NULL)');
 const loadRoom = db.prepare('SELECT state FROM rooms WHERE code = ?');
 const saveRoom = db.prepare('INSERT INTO rooms (code, updated, state) VALUES (?, ?, ?) ON CONFLICT(code) DO UPDATE SET updated = excluded.updated, state = excluded.state');
+const deleteRoom = db.prepare('DELETE FROM rooms WHERE code = ?');
 const countRooms = db.prepare('SELECT count(*) AS count FROM rooms');
 const removeExpired = db.prepare('DELETE FROM rooms WHERE updated < ?');
 const historyWindow = 30 * 24 * 3600000;
@@ -74,7 +75,7 @@ createServer(async (req, res) => {
       save(code, {members:[member], events:[], seq:0, bytes:0, track:null});
       return reply(res, 201, {code, member});
     }
-    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events)$/.exec(url.pathname);
+    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair)$/.exec(url.pathname);
     const room = match && getRoom(match[1]);
     if (!room) return reply(res, 404, {error:'Room unavailable or expired'});
     if (match[2] === 'join' && req.method === 'POST') {
@@ -84,16 +85,25 @@ createServer(async (req, res) => {
       save(match[1], room);
       return reply(res, 201, {code:match[1], member});
     }
-    if (match[2] !== 'events') return reply(res, 405, {error:'Method unavailable'});
-    const sender = room.members.indexOf(req.headers.authorization?.slice(7));
+    const sender = room.members.indexOf(/^Bearer ([\w-]{32})$/.exec(req.headers.authorization || '')?.[1]);
     if (sender < 0) return reply(res, 401, {error:'Room membership required'});
+    if (match[2] === 'unpair' && req.method === 'POST') {
+      deleteRoom.run(match[1]);
+      return reply(res, 200, {});
+    }
+    if (match[2] !== 'events') return reply(res, 405, {error:'Method unavailable'});
     if (req.method === 'GET') {
       const after = Number(url.searchParams.get('after')) || 0;
       return reply(res, 200, {paired:room.members.length === 2, track:room.track, events:room.events.filter(event => event.id > after)});
     }
     if (req.method !== 'POST') return reply(res, 405, {error:'Method unavailable'});
-    const {kind, value} = await readBody(req);
+    const {kind, value, name} = await readBody(req);
     const valid = typeof value === 'string' && (
+      (kind === 'file' && typeof name === 'string' && name.length > 0 && name.length <= 180 &&
+        !/[\u0000-\u001f\u007f/\\]/.test(name) &&
+        value.length <= 2796204 && value.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(value) &&
+        Buffer.from(value, 'base64').length <= 2 * 1024 * 1024) ||
+      (kind === 'jam' && value.length <= 2048 && /^https:\/\/(?:spotify\.link\/[a-zA-Z0-9_-]+|open\.spotify\.com\/(?:jam|socialsession)\/[a-zA-Z0-9_-]+)(?:\?[^\s#]*)?$/.test(value)) ||
       (kind === 'text' && value.trim() && value.length <= 4000) ||
       (kind === 'track' && /^https:\/\/open\.spotify\.com\/track\/[a-zA-Z0-9]{22}$/.test(value)) ||
       (kind === 'gif' && /^data:image\/gif;base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) ||
@@ -102,8 +112,9 @@ createServer(async (req, res) => {
     if (!valid) return reply(res, 400, {error:'Unsupported message'});
     const current = getRoom(match[1]);
     if (!current) return reply(res, 404, {error:'Room unavailable or expired'});
+    if (current.members[sender] !== room.members[sender]) return reply(res, 401, {error:'Room membership required'});
     if (kind === 'track') current.track = value;
-    add(current, {kind, value, sender});
+    add(current, kind === 'file' ? {kind, value, sender, name} : {kind, value, sender});
     save(match[1], current);
     return reply(res, 201, {});
   } catch (error) {
@@ -112,5 +123,3 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
-
-
