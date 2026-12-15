@@ -82,7 +82,7 @@ function render(event) {
     if (!firstPoll && event.sender !== localSeat) showNudge(event.value);
     return;
   }
-  if (['song', 'playback', 'jam', 'track'].includes(event.kind)) return;
+  if (['song', 'playback', 'jam', 'track', 'game'].includes(event.kind)) return;
   if (event.kind === 'reaction') {
     const [id, symbol] = JSON.parse(event.value);
     const button = messages.querySelector('[data-id="' + Number(id) + '"]')?.querySelectorAll('.reactions button')[emoji.indexOf(symbol)];
@@ -117,7 +117,7 @@ function render(event) {
     mediaUrls.add(link.href);
     item.append(link);
   }
-  if (['voice', 'gif', 'visual'].includes(event.kind)) {
+  if (['voice', 'gif', 'visual', 'daily-photo'].includes(event.kind)) {
     const [header, data] = event.value.split(',');
     const mimeType = header.slice(5).split(';')[0];
     const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0));
@@ -128,7 +128,7 @@ function render(event) {
     if (media.tagName === 'IMG') media.alt = 'Photo or GIF from chat';
     else media.controls = true;
     item.append(media);
-    if (event.kind === 'visual') {
+    if (['visual','daily-photo'].includes(event.kind)) {
       const card = document.createElement('article');
       const preview = media.cloneNode(true);
       const download = document.createElement('a');
@@ -136,6 +136,14 @@ function render(event) {
       download.download = 'duo-' + event.id + '.' + mimeType.split('/')[1];
       download.textContent = 'Save to device';
       card.append(preview, download);
+      if (media.tagName === 'VIDEO') {
+        watchVideos.set(event.id,url);
+        const watch = document.createElement('button');
+        watch.type = 'button';
+        watch.textContent = 'Watch together';
+        watch.onclick = action(async () => { await send('watch','select:' + event.id); openScreen('together'); });
+        card.append(watch);
+      }
       get('album').prepend(card);
     }
   }
@@ -184,6 +192,12 @@ async function poll() {
       cursor = event.id;
     }
     firstPoll = false;
+    applyWatch(data.watch, data.now);
+    photoDays = data.photoDays || {};
+    gameState = data.game || {tile:0,last:null};
+    updateStreak();
+    updateGame(data.paired);
+    if (data.paired && get('friend-location').offsetParent !== null) void readFriendLocation(active);
     live.setPaired(data.paired);
   } catch (error) {
     if (active === session && [401, 404].includes(error.status)) {
@@ -217,6 +231,11 @@ get('invite').onclick = action(async () => {
   get('invite').textContent = 'Invite copied';
 });
 function leave() {
+  void stopLocation();
+  closeCamera();
+  photoDays = {};
+  watchVideos.clear();
+  applyWatch(null);
   live.setPaired(false);
   session = undefined;
   clearTimeout(polling);
@@ -487,14 +506,14 @@ function updateCountdown() {
 
 function updateStreak() {
   const today = Math.floor(Date.now() / 86400000);
-  let day = checkins.get(today)?.size === 2 ? today : today - 1;
+  let day = photoDays[today] === 3 ? today : today - 1;
   let streak = 0;
-  while (checkins.get(day)?.size === 2) {
+  while (photoDays[day] === 3) {
     streak++;
     day--;
   }
-  get('streak').textContent = streak + ' day streak · check in together daily (UTC)';
-  get('check-in').disabled = checkins.get(today)?.has(localSeat) || false;
+  get('streak').textContent = streak + ' day photo streak · both send a camera photo daily (UTC)';
+
 }
 
 let nudgeAudio;
@@ -521,7 +540,7 @@ document.addEventListener('click', () => {
   } catch {}
 }, {once:true});
 
-get('check-in').onclick = action(() => send('checkin', 'today'));
+get('check-in').onclick = action(async () => { openScreen('album'); await openCamera(); });
 get('nudge-form').onsubmit = action(async () => {
   const field = get('nudge');
   await send('nudge', field.value.trim() || get('nudge-preset').value);
@@ -538,3 +557,261 @@ setInterval(() => {
   updateStreak();
 }, 15000);
 
+
+
+let photoDays = {};
+let gameState = {tile:0,last:null};
+const gameTiles = [7,2,9,4,1,6,8,3,5].map(number => {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = number;
+  button.onclick = action(() => send('game', String(number)));
+  get('game-grid').append(button);
+  return {number, button};
+});
+function updateGame(paired) {
+  for (const {number, button} of gameTiles) {
+    button.disabled = !paired || number !== gameState.tile + 1 || gameState.last === localSeat;
+    button.classList.toggle('lit', number <= gameState.tile);
+  }
+  get('game-reset').disabled = !paired;
+  get('game-status').textContent = !paired ? 'Invite your friend to play.' : gameState.tile === 9
+    ? 'You solved it together!' : gameState.last === localSeat ? 'Your friend’s turn' : 'Find tile ' + (gameState.tile + 1);
+}
+updateGame(false);
+get('game-reset').onclick = action(() => send('game', 'reset'));
+
+const cameraVideo = document.createElement('video');
+cameraVideo.muted = true;
+cameraVideo.playsInline = true;
+const cameraCanvas = get('camera-view');
+const brush = cameraCanvas.getContext('2d');
+let cameraStream, cameraFrame, cameraRecording, openingCamera;
+
+async function openCamera() {
+  if (cameraStream || openingCamera) return;
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access is unavailable.');
+  const room = session;
+  const ticket = {};
+  openingCamera = ticket;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:640},height:{ideal:480}},audio:false});
+    if (openingCamera !== ticket || room !== session) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    cameraStream = stream;
+    cameraVideo.srcObject = stream;
+    await cameraVideo.play();
+    if (cameraStream !== stream) return;
+    get('camera-tools').hidden = false;
+    paintCamera();
+  } catch (error) {
+    if (openingCamera === ticket) closeCamera();
+    throw error;
+  } finally {
+    if (openingCamera === ticket) openingCamera = null;
+  }
+}
+
+function paintCamera() {
+  const effect = get('camera-effect').value;
+  const {width,height} = cameraCanvas;
+  brush.filter = {none:'none',space:'hue-rotate(30deg) saturate(1.45)',forest:'sepia(.35) saturate(1.5)',party:'saturate(1.9)',comic:'contrast(1.7) saturate(2.3)'}[effect];
+  brush.drawImage(cameraVideo,0,0,width,height);
+  brush.filter = 'none';
+  if (effect !== 'none') {
+    brush.font = '64px sans-serif';
+    brush.textAlign = 'center';
+    const symbols = {space:['🪐','🧑‍🚀','✨'],forest:['🌿','🍃','🦋'],party:['🎉','🥸','🎈'],comic:['💥','⚡','💬']}[effect];
+    symbols.forEach((symbol,index) => brush.fillText(symbol, width * (index + 1) / 4, index === 1 ? 110 : 215));
+  }
+  cameraFrame = requestAnimationFrame(paintCamera);
+}
+
+function closeCamera() {
+  openingCamera = null;
+  if (cameraRecording?.state === 'recording') {
+    cameraRecording.discard = true;
+    cameraRecording.stop();
+  }
+  cancelAnimationFrame(cameraFrame);
+  cameraStream?.getTracks().forEach(track => track.stop());
+  cameraStream = null;
+  cameraVideo.srcObject = null;
+  get('camera-tools').hidden = true;
+}
+get('camera-open').onclick = action(openCamera);
+get('camera-close').onclick = closeCamera;
+get('camera-photo').onclick = action(() => send('daily-photo', cameraCanvas.toDataURL('image/jpeg',.83)));
+get('camera-video').onclick = action(() => {
+  if (cameraRecording?.state === 'recording') {
+    cameraRecording.stop();
+    return;
+  }
+  if (!cameraCanvas.captureStream || !window.MediaRecorder) throw new Error('Filtered video recording is unavailable here.');
+  const mimeType = ['video/webm','video/mp4'].find(type => MediaRecorder.isTypeSupported(type));
+  if (!mimeType) throw new Error('This browser does not support a Duo video format.');
+  const room = session;
+  const stream = cameraCanvas.captureStream(16);
+  const recorder = new MediaRecorder(stream,{mimeType,videoBitsPerSecond:600000});
+  cameraRecording = recorder;
+  const chunks = [];
+  recorder.ondataavailable = event => chunks.push(event.data);
+  const timeout = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 15000);
+  recorder.onstop = async () => {
+    clearTimeout(timeout);
+    stream.getTracks().forEach(track => track.stop());
+    get('camera-video').textContent = 'Record clip';
+    if (!recorder.discard && session === room) {
+      try { await sendFile('visual',new Blob(chunks,{type:mimeType})); }
+      catch (error) { get('error').textContent = error.message; }
+    }
+  };
+  recorder.start();
+  get('camera-video').textContent = 'Stop and save clip';
+});
+
+let locationWatch;
+let locationRoom;
+let locationPending = Promise.resolve();
+let locationRead = false;
+function locationPath(room) { return '/' + room.code + '/location'; }
+get('location-start').onclick = action(() => {
+  if (!navigator.geolocation) throw new Error('Location is unavailable in this browser.');
+  if (locationWatch !== undefined) return;
+  locationRoom = session;
+  const room = session;
+  get('location-start').disabled = true;
+  get('location-stop').disabled = false;
+  get('location-state').textContent = 'Waiting for location permission…';
+  locationWatch = navigator.geolocation.watchPosition(position => {
+    locationPending = locationPending.catch(() => {}).then(async () => {
+      if (locationRoom !== room || session !== room) return;
+      try {
+        await api(locationPath(room),'POST',{lat:position.coords.latitude,lon:position.coords.longitude});
+        if (locationRoom === room) get('location-state').textContent = 'Sharing with your friend.';
+      } catch (error) {
+        if (locationRoom === room) get('location-state').textContent = error.message;
+      }
+    });
+  }, error => { get('location-state').textContent = error.message; },{maximumAge:10000,timeout:20000});
+});
+async function stopLocation() {
+  const room = locationRoom;
+  const pending = locationPending;
+  locationRoom = null;
+  if (locationWatch !== undefined) navigator.geolocation.clearWatch(locationWatch);
+  locationWatch = undefined;
+  get('location-start').disabled = false;
+  get('location-stop').disabled = true;
+  get('location-state').textContent = 'Location is off.';
+  if (room) {
+    await pending.catch(() => {});
+    if (session === room) await api(locationPath(room),'POST',{stop:true});
+  }
+}
+get('location-stop').onclick = action(stopLocation);
+async function readFriendLocation(room) {
+  if (locationRead) return;
+  locationRead = true;
+  try {
+    const {position} = await api(locationPath(room));
+    if (session !== room) return;
+    const output = get('friend-location');
+    output.replaceChildren('Your friend’s location is unavailable.');
+    if (position) {
+      const link = document.createElement('a');
+      link.href = 'https://www.openstreetmap.org/?mlat=' + position.lat + '&mlon=' + position.lon + '#map=15/' + position.lat + '/' + position.lon;
+      link.textContent = 'Open friend’s location';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      output.replaceChildren(link,' · Updated ' + new Date(position.at).toLocaleTimeString());
+    }
+  } catch {} finally { locationRead = false; }
+}
+
+const wallpaper = get('wallpaper');
+const wallpaperFile = get('wallpaper-file');
+function applyWallpaper() {
+  const custom = localStorage.getItem('duo-wallpaper-picture');
+  document.documentElement.dataset.wallpaper = custom ? 'custom' : wallpaper.value;
+  document.documentElement.style.setProperty('--wallpaper-image',custom ? 'url("' + custom + '")' : 'none');
+}
+wallpaper.value = localStorage.getItem('duo-wallpaper') || 'plain';
+wallpaper.onchange = () => {
+  localStorage.removeItem('duo-wallpaper-picture');
+  localStorage.setItem('duo-wallpaper',wallpaper.value);
+  applyWallpaper();
+};
+wallpaperFile.onchange = action(async () => {
+  const file = wallpaperFile.files[0];
+  if (!file) return;
+  if (file.size > 1024 * 1024 || !['image/png','image/jpeg','image/webp'].includes(file.type)) {
+    throw new Error('Choose a PNG, JPEG, or WebP picture up to 1 MiB.');
+  }
+  const reader = new FileReader();
+  const data = await new Promise((resolve,reject) => {
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+  localStorage.setItem('duo-wallpaper-picture',data);
+  applyWallpaper();
+});
+get('wallpaper-clear').onclick = () => {
+  localStorage.removeItem('duo-wallpaper-picture');
+  wallpaper.value = 'plain';
+  wallpaper.onchange();
+};
+applyWallpaper();
+
+const watchVideos = new Map();
+const watchPlayer = get('watch-video');
+let watchState;
+let watchJoined = false;
+let watchClock = 0;
+function applyWatch(next, serverNow) {
+  if (Number.isFinite(serverNow)) watchClock = serverNow - Date.now();
+  if (!next || !watchVideos.has(next.id)) {
+    if (watchState) {
+      watchPlayer.pause();
+      watchPlayer.removeAttribute('src');
+      watchPlayer.load();
+    }
+    watchState = null;
+    watchJoined = false;
+    get('watch-panel').hidden = true;
+    return;
+  }
+  if (watchState?.id !== next.id) {
+    watchPlayer.src = watchVideos.get(next.id);
+    watchJoined = false;
+    get('watch-join').textContent = 'Join playback';
+  }
+  watchState = next;
+  get('watch-panel').hidden = false;
+  syncWatch();
+}
+function syncWatch() {
+  if (!watchState || !Number.isFinite(watchPlayer.duration)) return;
+  const playing = watchState.mode === 'play';
+  const elapsed = playing ? Math.max(0,Date.now() + watchClock - watchState.at) / 1000 : 0;
+  const position = Math.min(watchPlayer.duration,watchState.position + elapsed);
+  const seek = get('watch-seek');
+  seek.max = watchPlayer.duration;
+  if (document.activeElement !== seek) seek.value = position;
+  if (Math.abs(watchPlayer.currentTime - position) > .6) watchPlayer.currentTime = position;
+  if (!playing || position >= watchPlayer.duration) watchPlayer.pause();
+  else if (watchJoined && watchPlayer.paused) watchPlayer.play().catch(() => { watchJoined = false; });
+}
+watchPlayer.onloadedmetadata = syncWatch;
+get('watch-join').onclick = action(async () => {
+  await watchPlayer.play();
+  watchJoined = true;
+  get('watch-join').textContent = 'Playback joined';
+  syncWatch();
+});
+get('watch-play').onclick = action(() => send('watch','play:' + watchPlayer.currentTime.toFixed(3)));
+get('watch-pause').onclick = action(() => send('watch','pause:' + watchPlayer.currentTime.toFixed(3)));
+get('watch-seek').onchange = action(() => send('watch',(watchState?.mode || 'pause') + ':' + Number(get('watch-seek').value).toFixed(3)));
