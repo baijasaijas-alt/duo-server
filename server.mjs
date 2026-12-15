@@ -47,7 +47,56 @@ function add(room, event) {
   }
 }
 
+const sessions = new Map();
+const requestWindow = 90_000;
+const sessionWindow = 30 * 60_000;
+const relayUrls = (process.env.DUO_TURN_URLS || '').split(',').filter(Boolean);
+const iceServers = [{urls:'stun:stun.l.google.com:19302'}];
+if (relayUrls.length && process.env.DUO_TURN_USER && process.env.DUO_TURN_PASSWORD) {
+  iceServers.push({urls:relayUrls, username:process.env.DUO_TURN_USER, credential:process.env.DUO_TURN_PASSWORD});
+}
+
+async function connection(req, res, code, sender) {
+  const saved = sessions.get(code);
+  const active = saved && saved.expires > Date.now() ? saved : null;
+  if (req.method === 'GET') return reply(res, 200, {active, iceServers});
+  if (req.method !== 'POST') return reply(res, 405, {error:'Method unavailable'});
+  const {action, id, mode, sdp} = await readBody(req);
+  // A membership check after reading the body prevents reviving an unpaired room.
+  const current = getRoom(code);
+  if (!current || current.members.length !== 2 ||
+      req.headers.authorization !== 'Bearer ' + current.members[sender]) {
+    return reply(res, 403, {error:'An active pair is required'});
+  }
+  const latest = sessions.get(code);
+  const state = latest && latest.expires > Date.now() ? latest : null;
+  if (action === 'offer' && !state && ['screen','video','voice'].includes(mode) &&
+      typeof sdp === 'string' && sdp.length > 0 && sdp.length < 100_000) {
+    const next = {id:token(), sender, mode, offer:sdp, expires:Date.now() + requestWindow};
+    sessions.set(code, next);
+    return reply(res, 201, next);
+  }
+  if (state && state.id === id && action === 'answer' && state.sender !== sender &&
+      !state.answer && typeof sdp === 'string' && sdp.length > 0 && sdp.length < 100_000) {
+    state.answer = sdp;
+    state.expires = Date.now() + sessionWindow;
+    return reply(res, 200, state);
+  }
+  if (state && state.id === id && action === 'stop') {
+    sessions.delete(code);
+    return reply(res, 200, {});
+  }
+  return reply(res, 409, {error:'Request expired or another session is active'});
+}
+
+setInterval(() => {
+  for (const [code, state] of sessions) {
+    if (state.expires <= Date.now()) sessions.delete(code);
+  }
+}, 60_000).unref();
+
 const assets = {
+  '/rtc.js': ['rtc.js', 'text/javascript'],
   '/': ['index.html', 'text/html'],
   '/sw.js': ['sw.js', 'text/javascript'],
   '/app.js': ['app.js', 'text/javascript'],
@@ -76,7 +125,7 @@ createServer(async (req, res) => {
       save(code, {members:[member], events:[], seq:0, bytes:0, track:null});
       return reply(res, 201, {code, member});
     }
-    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair)$/.exec(url.pathname);
+    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair|connection)$/.exec(url.pathname);
     const room = match && getRoom(match[1]);
     if (!room) return reply(res, 404, {error:'Room unavailable or expired'});
     if (match[2] === 'join' && req.method === 'POST') {
@@ -89,8 +138,13 @@ createServer(async (req, res) => {
     const sender = room.members.indexOf(/^Bearer ([\w-]{32})$/.exec(req.headers.authorization || '')?.[1]);
     if (sender < 0) return reply(res, 401, {error:'Room membership required'});
     if (match[2] === 'unpair' && req.method === 'POST') {
+      sessions.delete(match[1]);
       deleteRoom.run(match[1]);
       return reply(res, 200, {});
+    }
+    if (match[2] === 'connection') {
+      if (room.members.length !== 2) return reply(res, 403, {error:'Invite your friend first'});
+      return await connection(req, res, match[1], sender);
     }
     if (match[2] !== 'events') return reply(res, 405, {error:'Method unavailable'});
     if (req.method === 'GET') {
@@ -140,6 +194,7 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
 
 
 
