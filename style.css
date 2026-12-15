@@ -72,3 +72,14 @@ a{color:#683398}
 [data-theme=dark] #error{color:#ffacc8}
 [data-theme=dark] input::placeholder{color:#cdbad8;opacity:1}
 [data-theme=dark] input,[data-theme=dark] select{border-color:#786087}
+#camera-view{display:block;width:100%;max-width:640px;border-radius:18px;margin:.6rem 0;background:#20162a}
+#game-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));max-width:290px;gap:8px}
+#game-grid button{font-size:1.2rem}
+#game-grid button:disabled{opacity:.6}
+#game-grid button.lit{background:#13745a;color:white;opacity:1}
+[data-wallpaper=space] body{background:radial-gradient(circle at 15% 20%,#f6b1fb 0 2px,transparent 4px) 0 0/51px 51px,radial-gradient(ellipse at top,#4b3680,#151127 75%)}
+[data-wallpaper=forest] body{background:repeating-linear-gradient(132deg,#215340 0 40px,#306751 40px 80px)}
+[data-wallpaper=party] body{background:radial-gradient(circle,#fca8d4 0 3px,transparent 4px) 0 0/32px 32px,radial-gradient(circle,#9364d8 0 3px,transparent 4px) 16px 12px/42px 42px,#ffd8b9}
+[data-wallpaper=custom] body{background:var(--wallpaper-image) center/cover fixed}
+:is([data-wallpaper=space],[data-wallpaper=forest],[data-wallpaper=custom]) header{color:white;text-shadow:0 1px 3px #181224;background:#231a32b8;border-radius:22px;margin-bottom:12px}
+#watch-video{display:block;width:100%;max-height:55vh;background:#211629;border-radius:16px}#watch-seek{flex:1;min-width:8rem}
