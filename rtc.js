@@ -1,4 +1,4 @@
-export function createLiveSessions({getRoom, getSeat, request}) {
+export function createLiveSessions({getRoom, getSeat, request, onIncoming}) {
   const get = id => document.getElementById(id);
   const options = {voice:'voice-call', video:'video-call', screen:'screen-call'};
   const status = get('live-status');
@@ -244,3 +244,4 @@ export function createLiveSessions({getRoom, getSeat, request}) {
     void poll();
   }};
 }
+
