@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Duo</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" type="module"></script>
+</head>
+<body><main>
+<header><h1>Duo<span>.</span></h1><p id="status" role="status">Pair with a friend</p></header>
+<section id="lobby">
+<button id="create">Create a room</button>
+<form id="join"><label for="code">Invite code</label><div class="row"><input id="code" required pattern="[A-Za-z0-9_-]{32}" autocomplete="off"><button>Join</button></div></form>
+</section>
+<section id="room" hidden>
+<div class="row"><button id="invite">Copy invite</button><button id="leave">Leave room</button></div>
+<details><summary>Show invite code</summary><code id="invite-code"></code></details>
+<div id="messages" role="log" aria-label="Messages"></div>
+<form id="chat"><div class="row"><input id="message" aria-label="Message" maxlength="4000" placeholder="Write a message" required><button>Send</button></div></form>
+<div class="row"><label class="button">Send GIF<input id="gif" type="file" accept="image/gif"></label><button id="voice">Record voice note</button></div>
+<form id="spotify"><label for="track">Shared Spotify track</label><div class="row"><input id="track" type="url" placeholder="Paste a Spotify track link" required><button>Share</button></div></form>
+<a id="current-track" target="_blank" rel="noopener" hidden>Open shared track in Spotify</a>
+</section>
+<p id="error" role="alert"></p>
+</main></body>
+</html>
+
+
