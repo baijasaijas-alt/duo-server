@@ -48,7 +48,40 @@ async function send(kind, value, name) {
 }
 
 const emoji = ['💜', '😂', '✨'];
+const checkins = new Map();
+let plan;
+let firstPoll = true;
+const pinned = new Set();
+
 function render(event) {
+  if (event.kind === 'plan') {
+    plan = event;
+    updateCountdown();
+    return;
+  }
+  if (event.kind === 'checkin') {
+    const day = Math.floor(event.at / 86400000);
+    const friends = checkins.get(day) || new Set();
+    friends.add(event.sender);
+    checkins.set(day, friends);
+    updateStreak();
+    return;
+  }
+  if (event.kind === 'pin') {
+    if (pinned.has(event.value)) return;
+    const source = messages.querySelector('[data-id="' + Number(event.value) + '"]');
+    if (source) {
+      pinned.add(event.value);
+      const card = source.cloneNode(true);
+      card.querySelector('.reactions')?.remove();
+      get('memories').prepend(card);
+    }
+    return;
+  }
+  if (event.kind === 'nudge') {
+    if (!firstPoll && event.sender !== localSeat) showNudge(event.value);
+    return;
+  }
   if (['song', 'playback', 'jam', 'track'].includes(event.kind)) return;
   if (event.kind === 'reaction') {
     const [id, symbol] = JSON.parse(event.value);
@@ -116,12 +149,16 @@ function render(event) {
     button.onclick = action(() => send('reaction', JSON.stringify([event.id, symbol])));
     reactions.append(button);
   }
+  const pin = document.createElement('button');
+  pin.textContent = 'Pin memory';
+  pin.onclick = action(() => send('pin', String(event.id)));
+  reactions.append(pin);
   item.append(reactions);
   messages.append(item);
   while (messages.children.length > 150) {
     const oldest = messages.firstElementChild;
     const media = oldest.querySelector('img, audio, video, a[download]');
-    if (media && !get('album').querySelector('[href=' + JSON.stringify(media.src || media.href) + ']')) {
+    if (media && !get('memories').querySelector('[src=' + JSON.stringify(media.src || media.href) + '], [href=' + JSON.stringify(media.src || media.href) + ']') && !get('album').querySelector('[href=' + JSON.stringify(media.src || media.href) + ']')) {
       const url = media.src || media.href;
       URL.revokeObjectURL(url);
       mediaUrls.delete(url);
@@ -146,6 +183,7 @@ async function poll() {
       render(event);
       cursor = event.id;
     }
+    firstPoll = false;
     live.setPaired(data.paired);
   } catch (error) {
     if (active === session && [401, 404].includes(error.status)) {
@@ -186,6 +224,13 @@ function leave() {
   localStorage.removeItem('duo-room');
   sessionStorage.removeItem('duo-room');
   messages.replaceChildren();
+  get('memories').replaceChildren();
+  pinned.clear();
+  checkins.clear();
+  firstPoll = true;
+  plan = undefined;
+  updateStreak();
+  updateCountdown();
   get('album').replaceChildren();
   for (const url of mediaUrls) URL.revokeObjectURL(url);
   mediaUrls.clear();
@@ -324,6 +369,12 @@ for (const tab of tabs) tab.onclick = () => openScreen(tab.dataset.open);
 function applyAppearance() {
   document.documentElement.dataset.theme = get('theme').value;
   document.documentElement.style.setProperty('--accent', get('accent').value);
+  const rgb = get('accent').value.slice(1).match(/../g).map(channel => {
+    const value = parseInt(channel,16) / 255;
+    return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
+  });
+  const luminance = .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2];
+  document.documentElement.style.setProperty('--accent-ink', luminance > .179 ? '#000' : '#fff');
   localStorage.setItem('duo-theme', get('theme').value);
   localStorage.setItem('duo-accent', get('accent').value);
 }
@@ -420,4 +471,70 @@ for (const [label, source] of duoGifs) {
   });
   stickerPicker.append(button);
 }
+
+
+function updateCountdown() {
+  const label = get('countdown');
+  if (!plan) {
+    label.textContent = '';
+    return;
+  }
+  const minutes = Math.max(0, Math.ceil((Date.parse(plan.value) - Date.now()) / 60000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes / 60) % 24;
+  label.textContent = plan.name + ' · ' + (minutes ? days + 'd ' + hours + 'h ' + minutes % 60 + 'm' : 'It’s time!');
+}
+
+function updateStreak() {
+  const today = Math.floor(Date.now() / 86400000);
+  let day = checkins.get(today)?.size === 2 ? today : today - 1;
+  let streak = 0;
+  while (checkins.get(day)?.size === 2) {
+    streak++;
+    day--;
+  }
+  get('streak').textContent = streak + ' day streak · check in together daily (UTC)';
+  get('check-in').disabled = checkins.get(today)?.has(localSeat) || false;
+}
+
+let nudgeAudio;
+function showNudge(message) {
+  get('nudge-text').textContent = message;
+  const dialog = get('nudge-pop');
+  if (!dialog.open) dialog.showModal();
+  if (nudgeAudio?.state !== 'running') return;
+  const tone = nudgeAudio.createOscillator();
+  const volume = nudgeAudio.createGain();
+  const now = nudgeAudio.currentTime;
+  tone.frequency.setValueAtTime(523, now);
+  tone.frequency.setValueAtTime(784, now + .11);
+  volume.gain.setValueAtTime(.08, now);
+  volume.gain.exponentialRampToValueAtTime(.001, now + .3);
+  tone.connect(volume).connect(nudgeAudio.destination);
+  tone.start(now);
+  tone.stop(now + .31);
+}
+document.addEventListener('click', () => {
+  try {
+    nudgeAudio ||= new AudioContext();
+    nudgeAudio.resume().catch(() => {});
+  } catch {}
+}, {once:true});
+
+get('check-in').onclick = action(() => send('checkin', 'today'));
+get('nudge-form').onsubmit = action(async () => {
+  const field = get('nudge');
+  await send('nudge', field.value.trim() || get('nudge-preset').value);
+  field.value = '';
+});
+get('plan-form').onsubmit = action(async () => {
+  const date = new Date(get('plan-date').value);
+  const title = get('plan-title').value.trim();
+  if (!title || date <= new Date()) throw new Error('Enter a title and a future date.');
+  await send('plan', date.toISOString(), title);
+});
+setInterval(() => {
+  updateCountdown();
+  updateStreak();
+}, 15000);
 
