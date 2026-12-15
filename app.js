@@ -1,5 +1,10 @@
 const get = id => document.getElementById(id);
 let session;
+const player = get('listen-audio');
+let songUrl;
+let joined = false;
+let playback;
+let clockOffset = 0;
 let cursor = 0;
 let recorder;
 let polling;
@@ -41,6 +46,22 @@ async function send(kind, value, name) {
 
 const emoji = ['💜', '😂', '✨'];
 function render(event) {
+  if (event.kind === 'song') {
+    resetPlayer();
+    const [header, encoded] = event.value.split(',');
+    const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+    songUrl = URL.createObjectURL(new Blob([bytes], {type:header.slice(5).split(';')[0]}));
+    player.src = songUrl;
+    get('listen-status').textContent = event.name;
+    get('listen-play').disabled = false;
+    get('listen-pause').disabled = false;
+    return;
+  }
+  if (event.kind === 'playback') {
+    const [mode, position] = event.value.split(':');
+    playback = {mode, position:Number(position), at:event.at};
+    return;
+  }
   if (event.kind === 'reaction') {
     const [id, symbol] = JSON.parse(event.value);
     const button = messages.querySelector('[data-id="' + Number(id) + '"]')?.querySelectorAll('.reactions button')[emoji.indexOf(symbol)];
@@ -130,6 +151,8 @@ async function poll() {
       render(event);
       cursor = event.id;
     }
+    if (Number.isFinite(data.now)) clockOffset = data.now - Date.now();
+    syncPlayer();
     const track = get('current-track');
     track.hidden = !data.track;
     if (data.track) track.href = data.track;
@@ -165,6 +188,9 @@ get('invite').onclick = action(async () => {
   get('invite').textContent = 'Invite copied';
 });
 function leave() {
+  resetPlayer();
+  joined = false;
+  get('listen-status').textContent = 'Pick a song to play together. No Spotify account needed.';
   session = undefined;
   clearTimeout(polling);
   if (recorder?.state === 'recording') recorder.stop();
@@ -305,4 +331,64 @@ get('visual').onchange = action(async () => {
   const file = get('visual').files[0];
   get('visual').value = '';
   if (file) await sendFile('visual', file);
+});
+
+function resetPlayer() {
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+  if (songUrl) URL.revokeObjectURL(songUrl);
+  songUrl = undefined;
+  playback = undefined;
+  get('listen-play').disabled = true;
+  get('listen-pause').disabled = true;
+}
+
+function syncPlayer() {
+  if (!joined || !songUrl || !playback || player.readyState === 0) return;
+  const playing = playback.mode === 'play';
+  const elapsed = playing ? Math.max(0, Date.now() + clockOffset - playback.at) / 1000 : 0;
+  const time = Math.min(player.duration || Infinity, playback.position + elapsed);
+  if (Math.abs(player.currentTime - time) > 0.65) player.currentTime = time;
+  if (!playing || time >= player.duration) player.pause();
+  else if (player.paused) player.play().catch(() => {
+    joined = false;
+    get('listen-join').textContent = 'Tap to join listening';
+  });
+}
+
+player.onloadedmetadata = syncPlayer;
+get('song').onchange = action(async () => {
+  const input = get('song');
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) throw new Error('Choose an audio file up to 2 MiB');
+  const active = session;
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(new Error('Could not read the audio file'));
+    reader.readAsDataURL(file);
+  });
+  if (active === session) await send('song', data, file.name.slice(0, 180));
+});
+get('listen-join').onclick = action(async () => {
+  if (!songUrl) throw new Error('Choose a song first');
+  await player.play();
+  joined = true;
+  get('listen-join').textContent = 'Listening joined';
+  if (!playback || playback.mode === 'pause') player.pause();
+  syncPlayer();
+});
+get('listen-play').onclick = action(async () => {
+  if (!joined) throw new Error('Tap Join listening first');
+  const position = player.ended ? 0 : player.currentTime;
+  await send('playback', 'play:' + position.toFixed(3));
+});
+get('listen-pause').onclick = action(() => {
+  const position = playback?.mode === 'play'
+    ? playback.position + Math.max(0, Date.now() + clockOffset - playback.at) / 1000
+    : player.currentTime;
+  return send('playback', 'pause:' + Math.min(player.duration || position, position).toFixed(3));
 });
