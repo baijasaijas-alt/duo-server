@@ -47,7 +47,68 @@ function add(room, event) {
   }
 }
 
+const assistance = new Map();
 const sessions = new Map();
+
+function assist(code, sender, command) {
+  const role = state => state.requester === sender ? 'viewer' : 'owner';
+  let state = assistance.get(code);
+  const now = Date.now();
+  if (state && (state.expires <= now || (state.approved && now - state.ownerSeen > 10000))) {
+    assistance.delete(code);
+    state = null;
+  }
+  if (!command) {
+    if (!state) return [200, {}];
+    if (state.approved && role(state) === 'viewer') state.viewerSeen = now;
+    return [200, {id:state.id, role:role(state), approved:state.approved,
+      control:state.control, frame:role(state) === 'viewer' ? state.frame : undefined}];
+  }
+  if (command.action === 'request' && !state) {
+    state = {id:token(), requester:sender, approved:false, control:false, expires:now + 60000};
+    assistance.set(code, state);
+    return [201,{id:state.id}];
+  }
+  if (!state || state.id !== command.id) return [409,{error:'Session expired'}];
+  if (command.action === 'stop') {
+    assistance.delete(code);
+    return [200,{}];
+  }
+  if (command.action === 'approve' && role(state) === 'owner' && !state.approved) {
+    Object.assign(state,{approved:true,control:command.control === true,ownerSeen:now,viewerSeen:now,expires:now+300000});
+    return [200,{}];
+  }
+  if (command.action === 'frame' && role(state) === 'owner' && state.approved &&
+      typeof command.jpeg === 'string' && command.jpeg.length <= 200000 &&
+      /^[A-Za-z0-9+/]+={0,2}$/.test(command.jpeg)) {
+    if (now - state.viewerSeen > 10000) {
+      assistance.delete(code);
+      return [409,{error:'Viewer disconnected'}];
+    }
+    state.ownerSeen = now;
+    state.frame = command.jpeg;
+    const gesture = state.gesture;
+    state.gesture = undefined;
+    return [200,{gesture:gesture?.at > now - 1500 ? gesture : undefined}];
+  }
+  if (command.action === 'touch' && role(state) === 'viewer' && state.approved && state.control &&
+      [command.x,command.y,command.endX,command.endY].every(value => Number.isFinite(value) && value >= 0 && value <= 1) &&
+      Number.isInteger(command.duration) && command.duration > 0 && command.duration <= 750) {
+    if (state.gesture || now - (state.lastTouch ?? 0) < 150) return [429,{error:'Wait for the previous gesture'}];
+    state.lastTouch = now;
+    const {x,y,endX,endY,duration} = command;
+    state.gesture = {x,y,endX,endY,duration,at:now};
+    return [200,{}];
+  }
+  return [403,{error:'Action requires owner approval and the correct session role'}];
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [code,state] of assistance) {
+    if (state.expires <= now || (state.approved && now - state.ownerSeen > 10000)) assistance.delete(code);
+  }
+}, 5000).unref();
 const locations = new Map();
 const requestWindow = 90_000;
 const sessionWindow = 30 * 60_000;
@@ -129,7 +190,7 @@ createServer(async (req, res) => {
       save(code, {members:[member], events:[], seq:0, bytes:0, track:null});
       return reply(res, 201, {code, member});
     }
-    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair|connection|location)$/.exec(url.pathname);
+    const match = /^\/api\/rooms\/([\w-]{32})\/(join|events|unpair|connection|location|assist)$/.exec(url.pathname);
     const room = match && getRoom(match[1]);
     if (!room) return reply(res, 404, {error:'Room unavailable or expired'});
     if (match[2] === 'join' && req.method === 'POST') {
@@ -143,9 +204,20 @@ createServer(async (req, res) => {
     if (sender < 0) return reply(res, 401, {error:'Room membership required'});
     if (match[2] === 'unpair' && req.method === 'POST') {
       sessions.delete(match[1]);
+      assistance.delete(match[1]);
       locations.delete(match[1]);
       deleteRoom.run(match[1]);
       return reply(res, 200, {});
+    }
+    if (match[2] === 'assist') {
+      if (req.method !== 'GET' && req.method !== 'POST') return reply(res,405,{error:'Method unavailable'});
+      const command = req.method === 'POST' ? await readBody(req) : null;
+      const current = getRoom(match[1]);
+      if (current?.members.length !== 2 || current.members[sender] !== room.members[sender]) {
+        return reply(res,403,{error:'An active pair is required'});
+      }
+      const [status, body] = assist(match[1],sender,command);
+      return reply(res,status,body);
     }
     if (match[2] === 'location') {
       const code = match[1];
@@ -261,6 +333,8 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
+
 
 
 
