@@ -60,10 +60,16 @@ function assist(code, sender, command) {
   }
   if (!command) {
     if (!state) return [200, {}];
-    if (state.approved && role(state) === 'viewer') state.viewerSeen = now;
+    const viewer = role(state) === 'viewer';
+    if (state.approved && viewer) state.viewerSeen = now;
+    let audio;
+    if (viewer && state.audioQueue?.length) {
+      audio = Buffer.concat(state.audioQueue).toString('base64');
+      state.audioQueue = [];
+    }
     return [200, {id:state.id, role:role(state), approved:state.approved,
       control:state.control, frame:role(state) === 'viewer' ? state.frame : undefined,
-      audio:role(state) === 'viewer' && state.audio ? state.audioSample : undefined,
+      audio,
       audioId:role(state) === 'viewer' ? state.audioId : undefined}];
   }
   if (command.action === 'request' && !state) {
@@ -91,7 +97,12 @@ function assist(code, sender, command) {
     state.frame = command.jpeg;
     if (state.audio && typeof command.audio === 'string' && command.audio.length <= 28000 &&
         /^[A-Za-z0-9+/]+={0,2}$/.test(command.audio)) {
-      state.audioSample = command.audio;
+      const sample = Buffer.from(command.audio,'base64');
+      if (sample.length && sample.length % 2 === 0) {
+        state.audioQueue ||= [];
+        state.audioQueue.push(sample.subarray(Math.max(0,sample.length - 20000)));
+        while (state.audioQueue.reduce((length,part) => length + part.length,0) > 20000) state.audioQueue.shift();
+      }
       state.audioId = (state.audioId || 0) + 1;
     }
     const gesture = state.gesture;
@@ -340,6 +351,7 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
 
 
 
