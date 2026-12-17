@@ -62,7 +62,9 @@ function assist(code, sender, command) {
     if (!state) return [200, {}];
     if (state.approved && role(state) === 'viewer') state.viewerSeen = now;
     return [200, {id:state.id, role:role(state), approved:state.approved,
-      control:state.control, frame:role(state) === 'viewer' ? state.frame : undefined}];
+      control:state.control, frame:role(state) === 'viewer' ? state.frame : undefined,
+      audio:role(state) === 'viewer' && state.audio ? state.audioSample : undefined,
+      audioId:role(state) === 'viewer' ? state.audioId : undefined}];
   }
   if (command.action === 'request' && !state) {
     state = {id:token(), requester:sender, approved:false, control:false, expires:now + 60000};
@@ -75,7 +77,7 @@ function assist(code, sender, command) {
     return [200,{}];
   }
   if (command.action === 'approve' && role(state) === 'owner' && !state.approved) {
-    Object.assign(state,{approved:true,control:command.control === true,ownerSeen:now,viewerSeen:now,expires:now+300000});
+    Object.assign(state,{approved:true,control:command.control === true,audio:command.audio === true,ownerSeen:now,viewerSeen:now,expires:now+300000});
     return [200,{}];
   }
   if (command.action === 'frame' && role(state) === 'owner' && state.approved &&
@@ -87,6 +89,11 @@ function assist(code, sender, command) {
     }
     state.ownerSeen = now;
     state.frame = command.jpeg;
+    if (state.audio && typeof command.audio === 'string' && command.audio.length <= 28000 &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(command.audio)) {
+      state.audioSample = command.audio;
+      state.audioId = (state.audioId || 0) + 1;
+    }
     const gesture = state.gesture;
     state.gesture = undefined;
     return [200,{gesture:gesture?.at > now - 1500 ? gesture : undefined}];
@@ -333,6 +340,7 @@ createServer(async (req, res) => {
 }).listen(Number(process.env.PORT || 4173), '0.0.0.0', () => console.log('Duo is running at http://localhost:' + (process.env.PORT || 4173)));
 
 setInterval(() => removeExpired.run(Date.now() - historyWindow), 60000).unref();
+
 
 
 
